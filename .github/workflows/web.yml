@@ -1,6 +1,7 @@
 name: Web and server
 
 on:
+  workflow_dispatch:
   push:
     paths-ignore: ["android/**", "docs/**", "*.md"]
   pull_request:

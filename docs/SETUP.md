@@ -10,17 +10,14 @@ VPS kabhi build nahi karta. GitHub Actions image aur APK banata hai, VPS sirf ba
 
 ## 1. main branch
 
-Image sirf `main` branch se publish hoti hai. Apne computer par ek baar:
+`main` branch ban chuki hai, aur image sirf usi se publish hoti hai. Apne computer par code ek baar lao:
 
 ```bash
-git clone https://github.com/sec-learner/watch.git && cd watch
-```
-
-```bash
-git push origin origin/claude/great-euler-u3k77t:refs/heads/main
+git clone -b main https://github.com/sec-learner/watch.git && cd watch
 ```
 
 GitHub → Settings → General → Default branch me `main` chuno. Actions tab me "Web and server" green hone do.
+Dobara build chahiye to Actions → Web and server → **Run workflow** → `main`.
 
 Pehli baar image **private** banti hai. GitHub → aapki profile → Packages → `watch` → Package settings →
 Change visibility → **Public** karo. (Isme koi secret nahi hota.) Private rakhna ho to VPS par `docker login ghcr.io` karna padega.
