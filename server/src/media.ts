@@ -1,6 +1,7 @@
 import type { Media, MediaKind } from "../../shared/protocol.ts";
 import { cleanText } from "./auth.ts";
 import { config } from "./config.ts";
+import { driveType, driveUrl } from "./drive.ts";
 import { HttpError } from "./errors.ts";
 import { safeFetch } from "./fetch.ts";
 
@@ -12,6 +13,9 @@ export type Parsed =
 	| { type: "playlist"; id: string; video?: string }
 	| { type: "vimeo"; id: string }
 	| { type: "peertube"; host: string; id: string }
+	| { type: "drive"; id: string; key?: string }
+	| { type: "archive"; id: string; file?: string }
+	| { type: "refused"; why: string }
 	| { type: "file" | "hls" | "dash"; url: string }
 	| { type: "unknown"; url: string };
 
@@ -45,6 +49,33 @@ export function parseLink(input: string): Parsed | null {
 		const hash = u.searchParams.get("h") ?? parts[i + 1];
 		return { type: "vimeo", id: hash && /^[0-9a-f]{6,}$/.test(hash) ? `${parts[i]}/${hash}` : parts[i] };
 	}
+	if (host === "drive.google.com" || host === "drive.usercontent.google.com") {
+		if (parts.includes("folders")) return { type: "refused", why: "That is a Google Drive folder. Share the video file itself." };
+		const id = parts[0] === "file" && parts[1] === "d" ? parts[2] : u.searchParams.get("id");
+		if (!id || !/^[\w-]{20,100}$/.test(id)) return null;
+		const key = u.searchParams.get("resourcekey");
+		return { type: "drive", id, ...(key && /^[\w-]{5,60}$/.test(key) && { key }) };
+	}
+	if (host === "dropbox.com") {
+		if (parts[0] === "sh" || (parts[0] === "scl" && parts[1] === "fo"))
+			return { type: "refused", why: "That is a Dropbox folder. Share the video file itself." };
+		// The share page becomes the file itself with raw=1.
+		u.searchParams.delete("dl");
+		u.searchParams.set("raw", "1");
+		return FILE_EXT.test(u.pathname) ? { type: "file", url: u.href } : { type: "unknown", url: u.href };
+	}
+	if (host === "archive.org" && (parts[0] === "details" || parts[0] === "embed") && /^[\w.-]{1,100}$/.test(parts[1] ?? "")) {
+		try {
+			return { type: "archive", id: parts[1], ...(parts[2] && { file: decodeURIComponent(parts.slice(2).join("/")) }) };
+		} catch {
+			return null;
+		}
+	}
+	if (host === "mega.nz" || host === "mega.io" || host === "mega.co.nz")
+		return {
+			type: "refused",
+			why: "MEGA encrypts its files, so they cannot be played here. Download the video and use Upload, or share it from Google Drive or Dropbox.",
+		};
 	if (/\.m3u8$/i.test(u.pathname)) return { type: "hls", url: u.href };
 	if (/\.mpd$/i.test(u.pathname)) return { type: "dash", url: u.href };
 	if (FILE_EXT.test(u.pathname)) return { type: "file", url: u.href };
@@ -208,6 +239,39 @@ export async function resolve(input: string): Promise<Media[]> {
 					},
 				];
 			});
+		case "refused":
+			throw new HttpError(400, p.why);
+		case "drive":
+			return cached(`d:${p.id}`, async () => {
+				const url = driveUrl(p.id, p.key);
+				const r = await outside(url, "HEAD");
+				if (r.status !== 200 || !r.name)
+					throw new HttpError(404, "Google Drive did not give that file. Set its sharing to \"Anyone with the link\".");
+				if (!driveType(r.name)) throw new HttpError(400, "That Google Drive file is not a video that browsers can play. MP4 works best.");
+				return [{ kind: "file", ref: url, title: cleanText(r.name, 200) }];
+			});
+		case "archive":
+			return cached(`a:${p.id}/${p.file ?? ""}`, async () => {
+				const r = await outside(`https://archive.org/metadata/${p.id}`);
+				let v: any;
+				try {
+					v = r.status === 200 ? JSON.parse(r.body) : null;
+				} catch {
+					v = null;
+				}
+				const f = archiveFile(v?.files ?? [], p.file);
+				if (!f) throw new HttpError(404, "No playable video was found at that link.");
+				const path = f.name.split("/").map(encodeURIComponent).join("/");
+				return [
+					{
+						kind: "file",
+						ref: `https://archive.org/download/${p.id}/${path}`,
+						title: cleanText(p.file ? f.name : [v.metadata?.title].flat()[0], 200) || p.id,
+						thumb: `https://archive.org/services/img/${p.id}`,
+						duration: Number(f.length) || undefined,
+					},
+				];
+			});
 		case "unknown": {
 			// No known file ending: ask the server what it is.
 			requireHttps(p.url);
@@ -226,6 +290,17 @@ export async function resolve(input: string): Promise<Media[]> {
 			requireHttps(p.url);
 			return [{ kind: p.type, ref: p.url, title: fileTitle(p.url) }];
 	}
+}
+
+/** The best file for browsers in an Internet Archive item: the named one if it plays, else an mp4. */
+export function archiveFile(files: any[], wanted?: string): { name: string; length?: string } | undefined {
+	const open = files.filter(f => typeof f?.name === "string" && f.private !== "true");
+	if (wanted) {
+		const exact = open.find(f => f.name === wanted && FILE_EXT.test(f.name));
+		if (exact) return exact;
+	}
+	const mp4 = open.filter(f => /\.mp4$/i.test(f.name) && (!wanted || f.original === wanted));
+	return mp4.find(f => /h\.?264/i.test(f.format ?? "")) ?? mp4[0] ?? (wanted ? undefined : open.find(f => /\.webm$/i.test(f.name)));
 }
 
 async function outside(url: string, method?: "HEAD") {

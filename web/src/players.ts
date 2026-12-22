@@ -25,6 +25,16 @@ export interface Player {
 	subtitles?(url: string | undefined): void;
 }
 
+/** Google Drive refuses players on other websites, so our server passes those files on. */
+function playable(ref: string): string {
+	if (!ref.startsWith("https://drive.usercontent.google.com/")) return ref;
+	const from = new URL(ref).searchParams;
+	const to = new URLSearchParams({ id: from.get("id") ?? "" });
+	const key = from.get("resourcekey");
+	if (key) to.set("key", key);
+	return `/api/drive?${to}`;
+}
+
 async function html5(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Player> {
 	const v = document.createElement("video");
 	v.playsInline = true;
@@ -55,7 +65,7 @@ async function html5(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Playe
 		dash.initialize(v, m.ref, false);
 		dash.on("error", failed);
 		closeStream = () => dash.destroy();
-	} else v.src = m.ref;
+	} else v.src = playable(m.ref);
 
 	let blob = "";
 	return {

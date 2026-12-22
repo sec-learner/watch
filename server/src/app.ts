@@ -7,6 +7,7 @@ import { WebSocketServer } from "ws";
 import type { ServerInfo } from "../../shared/protocol.ts";
 import * as auth from "./auth.ts";
 import { config } from "./config.ts";
+import { driveStream } from "./drive.ts";
 import { HttpError } from "./errors.ts";
 import * as hub from "./hub.ts";
 import { limit } from "./limits.ts";
@@ -238,6 +239,8 @@ export async function buildApp(): Promise<FastifyInstance> {
 		limit(`subs:${s.uid}`, 5, 5);
 		return uploads.subtitles(s, String(req.body ?? ""));
 	});
+
+	app.get("/api/drive", (req, reply) => driveStream(who(req).uid, req, reply));
 
 	await app.register(fastifyStatic, {
 		root: config.mediaDir,

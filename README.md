@@ -6,7 +6,7 @@ Watch videos in sync with friends, with chat and voice/video calls built in.
 One server, a web app and a native Android app.
 
 **Rooms**: temporary or permanent, public, unlisted or password protected, with roles and permissions.
-**Playback**: YouTube, Vimeo, PeerTube, HLS, DASH, direct links and your own uploads, with subtitles, speed, queue, voting, loop and SponsorBlock.
+**Playback**: YouTube, public Google Drive, Dropbox and Archive.org videos, Vimeo, PeerTube, HLS, DASH, direct links and your own uploads, with subtitles, speed, queue, voting, loop and SponsorBlock.
 **Together**: chat, clickable times, reactions, voice and video calls, screen sharing.
 **Android**: native Kotlin app with picture-in-picture, share-to-room and calls that go on in the background.
 

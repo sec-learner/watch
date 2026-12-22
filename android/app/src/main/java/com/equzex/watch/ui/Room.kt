@@ -624,7 +624,7 @@ private fun Queue(m: AppModel, r: RoomState) {
 			}
 		}
 		if (list.isEmpty() && found == null) item("empty") {
-			Dim("The queue is empty. YouTube, Vimeo, PeerTube, HLS, DASH and direct video links work. You can also share a video to equzex from another app.")
+			Dim("The queue is empty. YouTube, Google Drive, Dropbox, Archive.org and direct video links work. You can also share a video to equzex from another app.")
 		}
 	}
 }

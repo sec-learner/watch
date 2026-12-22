@@ -552,7 +552,7 @@ function Queue() {
 					</li>
 				))}
 			</ul>
-			{!r.queue.length && !found && <p class="dim">The queue is empty. YouTube, Vimeo, PeerTube, HLS, DASH and direct video links work.</p>}
+			{!r.queue.length && !found && <p class="dim">The queue is empty. YouTube, Google Drive, Dropbox, Archive.org and direct video links work.</p>}
 		</div>
 	);
 }

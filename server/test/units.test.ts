@@ -5,8 +5,8 @@ import path from "node:path";
 import { test } from "node:test";
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "watch-unit-"));
-const { cleanMedia, isoDuration, parseLink } = await import("../src/media.ts");
-const { isPublicIp, safeFetch } = await import("../src/fetch.ts");
+const { archiveFile, cleanMedia, isoDuration, parseLink } = await import("../src/media.ts");
+const { fileName, isPublicIp, safeFetch } = await import("../src/fetch.ts");
 const { Room, blankRoom } = await import("../src/room.ts");
 const { allow } = await import("../src/limits.ts");
 const { toVtt } = await import("../src/uploads.ts");
@@ -33,6 +33,21 @@ test("links are recognised", () => {
 	assert.equal(parseLink("https://tube.example/w/abcdefghij12")?.type, "peertube");
 	assert.equal(parseLink("javascript:alert(1)"), null);
 	assert.equal(parseLink("hello"), null);
+});
+
+test("links from file sharing sites", () => {
+	const id = "1HyOcPDV6_eLiwbCfMTYrj98he2Sqa5Fs";
+	for (const u of [`file/d/${id}/view?usp=sharing`, `open?id=${id}`, `uc?export=download&id=${id}`])
+		assert.deepEqual(parseLink(`https://drive.google.com/${u}`), { type: "drive", id }, u);
+	assert.deepEqual(parseLink(`https://drive.google.com/file/d/${id}/view?resourcekey=0-abcDEF`), { type: "drive", id, key: "0-abcDEF" });
+	assert.deepEqual(parseLink("https://www.dropbox.com/scl/fi/a1/My%20film.mp4?rlkey=k&dl=0"), { type: "file", url: "https://www.dropbox.com/scl/fi/a1/My%20film.mp4?rlkey=k&raw=1" });
+	for (const u of ["https://mega.nz/file/a#b", "https://drive.google.com/drive/folders/1abc", "https://www.dropbox.com/scl/fo/a/b"])
+		assert.equal(parseLink(u)?.type, "refused", u);
+	assert.deepEqual(parseLink("https://archive.org/details/a_b/x%20y.avi"), { type: "archive", id: "a_b", file: "x y.avi" });
+	const files = [{ name: "x y.avi" }, { name: "z.mp4", format: "h.264", original: "x y.avi" }, { name: "secret.mp4", private: "true" }];
+	assert.equal(archiveFile(files, "x y.avi")?.name, "z.mp4");
+	assert.equal(archiveFile(files)?.name, "z.mp4");
+	assert.equal(fileName(`attachment; filename="a.mp4"; filename*=UTF-8''%C3%A9.mp4`), "é.mp4");
 });
 
 test("queue entries from clients are checked", () => {

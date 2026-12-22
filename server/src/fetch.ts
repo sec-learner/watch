@@ -40,7 +40,17 @@ export interface Fetched {
 	status: number;
 	type: string;
 	url: string;
+	/** File name the site gives for a download. */
+	name?: string;
 	body: string;
+}
+
+export function fileName(disposition: string): string | undefined {
+	const star = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
+	try {
+		if (star) return decodeURIComponent(star);
+	} catch {}
+	return /filename="([^"]+)"/i.exec(disposition)?.[1];
 }
 
 /** Fetches an address a visitor gave us, without letting it reach our internal network. */
@@ -67,6 +77,7 @@ export async function safeFetch(url: string, method: "GET" | "HEAD" = "GET", hop
 						status: r.statusCode ?? 0,
 						type: String(r.headers["content-type"] ?? "").toLowerCase(),
 						url,
+						name: fileName(String(r.headers["content-disposition"] ?? "")),
 						location: r.headers.location,
 						body: Buffer.concat(chunks).toString("utf8"),
 					}),
