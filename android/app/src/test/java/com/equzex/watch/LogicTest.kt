@@ -24,6 +24,14 @@ class LogicTest {
 		assertNull(s.step(playing, 3000.0, 5.0, 100.0, false, 500).seekTo)
 	}
 
+	@Test fun slowConnectionsGetMoreTimeAfterEachJump() {
+		val s = Sync(smooth = false)
+		fun jumps(ms: Long, p: Playback = playing) = s.step(p, 3000.0, 5.0, 100.0, false, ms).seekTo != null
+		assertEquals(listOf(true, false, true, false, true), listOf(0L, 2900, 3100, 9000, 9200).map { jumps(it) })
+		// A new position from the room is followed at once.
+		assertEquals(true, jumps(9300, playing.copy(at = playing.at + 1)))
+	}
+
 	@Test fun smallDriftOnlyChangesSpeed() {
 		val r = Sync(smooth = true).step(playing, 3000.0, 12.5, 100.0, false, 0)
 		assertNull(r.seekTo)

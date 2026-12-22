@@ -149,6 +149,8 @@ function Stage() {
 		let p: Player | null = null;
 		let skips: [number, number][] = [];
 		let lastSeek = 0;
+		let pause = 0;
+		let playAt = 0;
 		let lastSkip = 0;
 		let speed = 1;
 		if (cur.kind === "youtube") api.segments(cur.ref).then(s => (skips = s), () => {});
@@ -173,8 +175,14 @@ function Stage() {
 			if (!live && !over && total > 0) {
 				// Embedded players answer slowly, so they get more room and more time between jumps.
 				const limit = !s.play.playing ? 0.3 : p.smooth ? 1 : 1.5;
-				if (Math.abs(drift) > limit && now - lastSeek > (p.smooth ? 1200 : 3000)) {
+				const least = p.smooth ? 1200 : 3000;
+				// Someone moved the video, or we are in step: the next jump may come at once.
+				if (s.play.at !== playAt || Math.abs(drift) <= limit) pause = 0;
+				playAt = s.play.at;
+				if (Math.abs(drift) > limit && now - lastSeek > pause) {
 					lastSeek = now;
+					// On a slow connection every jump starts loading again, so wait longer each time.
+					pause = Math.min(Math.max(least, pause * 2), 24_000);
 					p.seek(want);
 				}
 			}

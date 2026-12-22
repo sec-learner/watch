@@ -9,6 +9,8 @@ data class Step(val play: Boolean? = null, val seekTo: Double? = null, val rate:
 /** The sync rules, kept free of Android so they can be tested. Same numbers as the web app. */
 class Sync(private val smooth: Boolean) {
 	private var lastSeek = Long.MIN_VALUE / 2
+	private var pause = 0L
+	private var playAt = 0.0
 
 	fun step(p: Playback, serverNow: Double, time: Double, duration: Double, paused: Boolean, nowMs: Long): Step {
 		val want = p.positionAt(serverNow)
@@ -23,8 +25,13 @@ class Sync(private val smooth: Boolean) {
 		var seek: Double? = null
 		if (!live && !over && duration > 0) {
 			val limit = if (!p.playing) 0.3 else if (smooth) 1.0 else 1.5
-			if (abs(drift) > limit && nowMs - lastSeek > (if (smooth) 1200 else 3000)) {
+			// Someone moved the video, or we are in step: the next jump may come at once.
+			if (p.at != playAt || abs(drift) <= limit) pause = 0
+			playAt = p.at
+			if (abs(drift) > limit && nowMs - lastSeek > pause) {
 				lastSeek = nowMs
+				// On a slow connection every jump starts loading again, so wait longer each time.
+				pause = (pause * 2).coerceIn(if (smooth) 1200L else 3000L, 24_000L)
 				seek = want
 			}
 		}
