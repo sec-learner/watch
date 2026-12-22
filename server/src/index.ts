@@ -2,9 +2,10 @@ import { buildApp } from "./app.ts";
 import { purgeSessions } from "./auth.ts";
 import { config } from "./config.ts";
 import { flush } from "./hub.ts";
-import { purgeUploads } from "./uploads.ts";
+import { purgeUploads, resumeConversions } from "./uploads.ts";
 
 const app = await buildApp();
+resumeConversions();
 await app.listen({ port: config.port, host: config.host });
 console.log(`equzex watch is running on port ${config.port}`);
 

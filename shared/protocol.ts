@@ -197,6 +197,13 @@ export interface Upload {
 	expires: number | null;
 }
 
+/** `converting` is how far another format is on its way to MP4 (0 to 1). `upload` is there once it can be played. */
+export interface UploadState {
+	offset: number;
+	converting?: number;
+	upload?: Upload;
+}
+
 export interface ServerInfo {
 	search: boolean;
 	mail: boolean;

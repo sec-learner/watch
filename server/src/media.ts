@@ -6,7 +6,7 @@ import { HttpError } from "./errors.ts";
 import { safeFetch } from "./fetch.ts";
 
 const YT_ID = /^[\w-]{11}$/;
-const FILE_EXT = /\.(mp4|m4v|webm|mov|ogv|mp3|m4a|ogg|opus|flac|wav)$/i;
+const FILE_EXT = /\.(mp4|m4v|mkv|webm|mov|ogv|mp3|m4a|ogg|opus|flac|wav)$/i;
 
 export type Parsed =
 	| { type: "youtube"; id: string }

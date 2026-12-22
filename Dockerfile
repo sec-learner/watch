@@ -11,6 +11,8 @@ RUN npm run build
 # Runtime: the server and the built web app only
 FROM node:22-alpine
 ENV NODE_ENV=production DATA_DIR=/data
+# Turns MKV, AVI and other uploads into MP4
+RUN apk add --no-cache ffmpeg
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force && mkdir /data && chown node:node /data

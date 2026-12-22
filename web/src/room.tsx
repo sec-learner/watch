@@ -389,6 +389,7 @@ function Queue() {
 	const [found, setFound] = useState<Media[] | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [progress, setProgress] = useState<number | null>(null);
+	const [converting, setConverting] = useState(false);
 	const cancel = useRef<AbortController | null>(null);
 	const mayAdd = can("add");
 	useEffect(() => () => cancel.current?.abort(), []);
@@ -417,12 +418,13 @@ function Queue() {
 		cancel.current = new AbortController();
 		setProgress(0);
 		try {
-			const u = await uploadFile(file, setProgress, cancel.current.signal);
+			const u = await uploadFile(file, (p, c) => { setProgress(p); setConverting(c); }, cancel.current.signal);
 			add([{ kind: "file", ref: u.url, title: u.name }]);
 		} catch (e) {
 			oops(e);
 		}
 		setProgress(null);
+		setConverting(false);
 	};
 	const subtitles = async (file: File) => {
 		try {
@@ -459,12 +461,12 @@ function Queue() {
 					</form>
 					<div class="row wrap">
 						{progress === null ? (
-							<button class="row" onClick={() => pick("video/*,audio/*,.mkv", upload)}>
+							<button class="row" onClick={() => pick("video/*,audio/*,.mkv,.avi,.divx,.wmv,.asf,.flv,.3gp,.mpg,.mpeg,.vob,.ts,.mts,.m2ts,.ogv", upload)}>
 								<Icon name="upload" /> Upload
 							</button>
 						) : (
 							<button class="row" onClick={() => cancel.current?.abort()}>
-								<progress value={progress} /> {Math.floor(progress * 100)}% · Cancel
+								<progress value={progress} /> {converting && "Converting "}{Math.floor(progress * 100)}% · Cancel
 							</button>
 						)}
 						{me.value?.account && (

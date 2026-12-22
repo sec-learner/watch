@@ -1,12 +1,14 @@
+import type { ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { Readable } from "node:stream";
-import type { Upload } from "../../shared/protocol.ts";
+import type { Upload, UploadState } from "../../shared/protocol.ts";
 import { cleanText, type Session } from "./auth.ts";
 import { config } from "./config.ts";
+import { CONVERTED, canConvert, needsConversion, toMp4 } from "./convert.ts";
 import { db } from "./db.ts";
 import { HttpError } from "./errors.ts";
 
@@ -16,6 +18,7 @@ interface Row {
 	name: string;
 	ext: string;
 	size: number;
+	/** 0 still arriving, 1 ready, 2 waiting for or in conversion. */
 	done: number;
 	created: number;
 	expires: number | null;
@@ -25,13 +28,16 @@ const q = {
 	get: db.prepare("SELECT * FROM uploads WHERE id = ?"),
 	add: db.prepare("INSERT INTO uploads (id, uid, name, ext, size, created, expires) VALUES (?, ?, ?, ?, ?, ?, ?)"),
 	done: db.prepare("UPDATE uploads SET done = 1, expires = ? WHERE id = ?"),
+	convert: db.prepare("UPDATE uploads SET done = 2 WHERE id = ?"),
+	converted: db.prepare("UPDATE uploads SET done = 1, ext = 'mp4', name = ?, size = ?, expires = ? WHERE id = ?"),
+	waiting: db.prepare("SELECT * FROM uploads WHERE done = 2 ORDER BY created"),
 	mine: db.prepare("SELECT * FROM uploads WHERE uid = ? AND done = 1 AND ext != 'vtt' ORDER BY created DESC"),
 	drop: db.prepare("DELETE FROM uploads WHERE id = ?"),
 	old: db.prepare("SELECT * FROM uploads WHERE expires < ?"),
 	used: db.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM uploads WHERE uid = ?"),
 	total: db.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM uploads"),
 };
-const EXTS = ["mp4", "m4v", "webm", "mov", "mkv", "mp3", "m4a"];
+const PLAYABLE = ["mp4", "m4v", "webm", "mov", "mkv", "mp3", "m4a"];
 const HOUR = 3_600_000;
 
 const partPath = (r: Row) => path.join(config.mediaDir, `${r.id}.part`);
@@ -63,11 +69,12 @@ function reserve(s: Session, name: string, ext: string, size: number, expires: n
 	return q.get.get(id) as unknown as Row;
 }
 
-export function start(s: Session, body: { name?: unknown; size?: unknown }): { id: string } {
+export async function start(s: Session, body: { name?: unknown; size?: unknown }): Promise<{ id: string }> {
 	const name = cleanText(body.name, 150);
 	const ext = path.extname(name).slice(1).toLowerCase();
 	const size = Number(body.size);
-	if (!EXTS.includes(ext)) throw new HttpError(400, `Allowed files: ${EXTS.join(", ")}.`);
+	const allowed = (await canConvert) ? [...new Set([...PLAYABLE, ...CONVERTED])] : PLAYABLE;
+	if (!allowed.includes(ext)) throw new HttpError(400, `Allowed files: ${allowed.join(", ")}.`);
 	if (!Number.isSafeInteger(size) || size < 100) throw new HttpError(400, "That file is empty.");
 	if (size > config.maxUpload)
 		throw new HttpError(413, `Files can be at most ${Math.floor(config.maxUpload / 1024 ** 2)} MB.`);
@@ -76,10 +83,65 @@ export function start(s: Session, body: { name?: unknown; size?: unknown }): { i
 	return { id: r.id };
 }
 
-export async function offset(s: Session, id: string): Promise<number> {
-	const r = mine(s, id);
-	return r.done ? r.size : (await fsp.stat(partPath(r))).size;
+const failed = new Map<string, { uid: string; error: HttpError }>();
+
+export async function status(s: Session, id: string): Promise<UploadState> {
+	const f = failed.get(id);
+	if (f?.uid === s.uid) throw f.error;
+	return state(mine(s, id));
 }
+
+async function state(r: Row): Promise<UploadState> {
+	if (r.done === 1) return { offset: r.size, upload: toUpload(r) };
+	if (r.done === 2) return { offset: r.size, converting: progress.get(r.id) ?? 0 };
+	return { offset: (await fsp.stat(partPath(r))).size };
+}
+
+// ---- other formats to MP4, one file at a time ----
+const progress = new Map<string, number>();
+const cancelled = new Set<string>();
+let current: { id: string; process?: ChildProcess } | null = null;
+
+async function convertWaiting(): Promise<void> {
+	if (current) return;
+	for (;;) {
+		const r = q.waiting.get() as unknown as Row | undefined;
+		if (!r) return;
+		current = { id: r.id };
+		const from = finalPath(r);
+		const temp = partPath(r);
+		try {
+			await toMp4(from, r.ext, temp, p => progress.set(r.id, p), p => {
+				if (current) current.process = p;
+				if (cancelled.has(r.id)) p.kill("SIGKILL");
+			});
+			if (cancelled.has(r.id)) throw new Error("cancelled");
+			const { size } = await fsp.stat(temp);
+			const target = finalPath({ ...r, ext: "mp4" });
+			await fsp.rename(temp, target);
+			q.converted.run(r.name.replace(/\.\w+$/, ".mp4"), size, keepUntil(r.uid), r.id);
+			if (from !== target) await fsp.rm(from, { force: true });
+		} catch (e) {
+			if (!cancelled.has(r.id)) {
+				if (!(e instanceof HttpError)) console.error(e);
+				const error = e instanceof HttpError ? e : new HttpError(500, "That video could not be converted.");
+				failed.set(r.id, { uid: r.uid, error });
+				setTimeout(() => failed.delete(r.id), HOUR).unref();
+			}
+			await erase(r);
+		} finally {
+			progress.delete(r.id);
+			cancelled.delete(r.id);
+			current = null;
+		}
+	}
+}
+
+/** Picks up conversions that a restart interrupted. */
+export const resumeConversions = (): void => void convertWaiting().catch(console.error);
+
+/** Accounts keep their videos, guests only for some hours. */
+const keepUntil = (uid: string) => (uid.startsWith("u") ? null : Date.now() + config.guestUploadHours * HOUR);
 
 /** Appends one chunk. The client may ask for the offset and continue after a dropped connection. */
 export async function append(
@@ -87,9 +149,9 @@ export async function append(
 	id: string,
 	at: number,
 	body: Readable,
-): Promise<{ offset: number; upload?: Upload }> {
+): Promise<UploadState> {
 	const r = mine(s, id);
-	if (r.done) return { offset: r.size, upload: toUpload(r) };
+	if (r.done) return state(r);
 	if (busy.has(id)) throw new HttpError(409, "This upload is already receiving data.");
 	busy.add(id);
 	try {
@@ -108,11 +170,17 @@ export async function append(
 			fs.createWriteStream(partPath(r), { flags: "a" }),
 		);
 		if (have + got < r.size) return { offset: have + got };
-		if (!(await looksLikeMedia(partPath(r)))) {
+		const convert = await needsConversion(partPath(r), r.ext);
+		if (!convert && !(await looksLikeMedia(partPath(r)))) {
 			await remove(r);
 			throw new HttpError(400, "That file is not a video.");
 		}
 		await fsp.rename(partPath(r), finalPath(r));
+		if (convert) {
+			q.convert.run(id);
+			resumeConversions();
+			return { offset: r.size, converting: 0 };
+		}
 		q.done.run(s.user_id ? null : Date.now() + config.guestUploadHours * HOUR, id);
 		return { offset: r.size, upload: toUpload({ ...r, done: 1 }) };
 	} finally {
@@ -155,13 +223,21 @@ export async function subtitles(s: Session, text: string): Promise<{ url: string
 
 export const library = (s: Session): Upload[] => (q.mine.all(s.uid) as unknown as Row[]).map(toUpload);
 
-async function remove(r: Row): Promise<void> {
+async function erase(r: Row): Promise<void> {
 	await Promise.all([fsp.rm(partPath(r), { force: true }), fsp.rm(finalPath(r), { force: true })]);
 	q.drop.run(r.id);
+}
+
+async function remove(r: Row): Promise<void> {
+	if (current?.id === r.id) {
+		// The conversion loop deletes the files once ffmpeg has let go of them.
+		cancelled.add(r.id);
+		current.process?.kill("SIGKILL");
+	} else await erase(r);
 }
 
 export const destroy = (s: Session, id: string): Promise<void> => remove(mine(s, id));
 
 export async function purgeUploads(): Promise<void> {
-	for (const r of q.old.all(Date.now()) as unknown as Row[]) if (!busy.has(r.id)) await remove(r);
+	for (const r of q.old.all(Date.now()) as unknown as Row[]) if (!busy.has(r.id) && r.done !== 2) await remove(r);
 }

@@ -18,6 +18,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -120,7 +121,7 @@ class Api(private val prefs: SharedPreferences) {
 			.jsonObject["url"]!!.jsonPrimitive.content
 
 	/** Sends a file in chunks. After a dropped connection it asks how much arrived and continues. */
-	suspend fun upload(cr: ContentResolver, uri: Uri, info: ServerInfo, progress: (Float) -> Unit): Upload = withContext(Dispatchers.IO) {
+	suspend fun upload(cr: ContentResolver, uri: Uri, info: ServerInfo, progress: (Float, Boolean) -> Unit): Upload = withContext(Dispatchers.IO) {
 		val (name, size) = cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
 			if (it.moveToFirst()) it.getString(0) to it.getLong(1) else null
 		} ?: throw ApiError(0, "That file could not be opened.")
@@ -148,8 +149,9 @@ class Api(private val prefs: SharedPreferences) {
 							).jsonObject
 							sent = (r["offset"]!!.jsonPrimitive.long - start).toInt()
 							failures = 0
-							progress((start + sent).toFloat() / size)
+							progress((start + sent).toFloat() / size, false)
 							r["upload"]?.let { u -> return@withContext AppJson.decodeFromJsonElement(Upload.serializer(), u) }
+							if (r["converting"] != null) return@withContext converted(id, base, progress)
 						} catch (e: ApiError) {
 							if ((e.status != 0 && e.status != 409 && e.status < 500) || ++failures > 8) throw e
 							delay(min(1000L shl failures, 15_000L))
@@ -164,6 +166,22 @@ class Api(private val prefs: SharedPreferences) {
 		} catch (e: CancellationException) {
 			withContext(NonCancellable) { runCatching { raw("DELETE", "/api/uploads/$id", null, base) } }
 			throw e
+		}
+	}
+
+	/** The server turns other formats into MP4. This waits until the video can be played. */
+	private suspend fun converted(id: String, base: String, progress: (Float, Boolean) -> Unit): Upload {
+		var failures = 0
+		while (true) {
+			try {
+				val r = call<JsonObject>("GET", "/api/uploads/$id", null, base)
+				failures = 0
+				r["upload"]?.let { return AppJson.decodeFromJsonElement(Upload.serializer(), it) }
+				progress(r["converting"]?.jsonPrimitive?.floatOrNull ?: 0f, true)
+			} catch (e: ApiError) {
+				if ((e.status != 0 && e.status < 500) || ++failures > 20) throw e
+			}
+			delay(2000)
 		}
 	}
 

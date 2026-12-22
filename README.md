@@ -8,7 +8,9 @@ One server, a web app and a native Android app.
 **Rooms**: temporary or permanent, public, unlisted or password protected, with roles and permissions.
 **Playback**: YouTube, public Google Drive, Dropbox and Archive.org videos, Vimeo, PeerTube, HLS, DASH, direct links and your own uploads, with subtitles, speed, queue, voting, loop and SponsorBlock.
 
-Browsers get Google Drive videos through this server, because Drive refuses players on other websites, so those use the server's bandwidth. The Android app reads Drive directly. MEGA files are encrypted and cannot be played; use Upload for them.
+Browsers get Google Drive videos through this server, because Drive refuses players on other websites, so those use the server's bandwidth. The Android app reads Drive directly. Uploads in other formats (MKV, AVI, WMV, FLV, 3GP, MPG, TS and more) are turned into MP4 by ffmpeg. Modern video is copied without loss, old kinds such as Xvid and WMV are encoded again, which is slow on a small server.
+
+MEGA files are encrypted and cannot be played; use Upload for them.
 **Together**: chat, clickable times, reactions, voice and video calls, screen sharing.
 **Android**: native Kotlin app with picture-in-picture, share-to-room and calls that go on in the background.
 

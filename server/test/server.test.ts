@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import type { AddressInfo } from "node:net";
@@ -12,6 +13,8 @@ process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "watch-api-"));
 process.env.TURN_URLS = "turn:turn.test:3478";
 process.env.TURN_SECRET = "s3cret";
 const { buildApp } = await import("../src/app.ts");
+const { canConvert } = await import("../src/convert.ts");
+const noFfmpeg = (await canConvert) ? false : "ffmpeg is not installed";
 const app = await buildApp();
 await app.listen({ port: 0, host: "127.0.0.1" });
 const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
@@ -165,6 +168,57 @@ test("uploads: resume, wrong type, ownership, range requests", async () => {
 	const bad = (await call("POST", "/api/uploads", t, { name: "x.mp4", size: 200 })).body.id;
 	assert.equal((await call("PUT", `/api/uploads/${bad}?offset=0`, t, Buffer.alloc(200, "<script>"), bin)).status, 400);
 	assert.equal((await call("POST", "/api/uploads", t, { name: "x.html", size: 200 })).status, 400);
+});
+
+const ff = (args: string[]) => execFileSync("ffmpeg", ["-v", "error", "-y", ...args]);
+
+test("other video formats become an MP4", { skip: noFfmpeg, timeout: 120_000 }, async () => {
+	const t = await guest("F");
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "watch-formats-"));
+	const src = path.join(dir, "src.mkv");
+	ff(["-f", "lavfi", "-i", "testsrc=s=322x180:r=12:d=3", "-f", "lavfi", "-i", "sine=d=3", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "ac3", src]);
+	const make: Record<string, string[]> = {
+		"a.mkv": ["-c", "copy"],
+		"b.avi": ["-c:v", "mpeg4", "-c:a", "mp3"],
+		"c.wmv": ["-c:v", "wmv2", "-c:a", "wmav2"],
+		"d.flv": ["-c:v", "copy", "-c:a", "aac"],
+		"e.3gp": ["-c:v", "copy", "-c:a", "aac"],
+		"f.mpg": ["-r", "25", "-c:v", "mpeg2video", "-c:a", "mp2"],
+		"g.ts": ["-c:v", "copy", "-c:a", "aac"],
+		"h.mov": ["-c:v", "mpeg4", "-c:a", "pcm_s16le"],
+		"i.mp4": ["-c", "copy"],
+	};
+	for (const [name, args] of Object.entries(make)) {
+		const file = path.join(dir, name);
+		ff(["-i", src, ...args, file]);
+		const data = fs.readFileSync(file);
+		const { id } = (await call("POST", "/api/uploads", t, { name, size: data.length })).body;
+		let r = await call("PUT", `/api/uploads/${id}?offset=0`, t, data, "application/octet-stream");
+		assert.equal(r.body.converting, 0, name);
+		for (let i = 0; i < 300 && !r.body.upload; i++) {
+			await new Promise(f => setTimeout(f, 100));
+			r = await call("GET", `/api/uploads/${id}`, t);
+			assert.equal(r.status, 200, `${name}: ${r.body?.error}`);
+		}
+		assert.ok(r.body.upload.url.endsWith(`/media/${id}.mp4`), name);
+		const out = path.join(dir, `${name}.out.mp4`);
+		fs.writeFileSync(out, Buffer.from(await (await fetch(`${base}/media/${id}.mp4`)).arrayBuffer()));
+		const info = execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_name:format=duration", "-of", "default=nw=1:nk=1", out]).toString().trim().split("\n");
+		assert.equal(info[0], "h264", name);
+		assert.ok(["aac", "mp3"].includes(info[1]), `${name}: ${info[1]}`);
+		assert.ok(Math.abs(Number(info[2]) - 3) < 0.6, `${name}: ${info[2]} s`);
+	}
+	assert.deepEqual(fs.readdirSync(path.join(process.env.DATA_DIR!, "media")).filter(f => /\.(part|mkv|avi|wmv)$/.test(f)), []);
+
+	// A playlist dressed up as a video must not make the server open other files or addresses.
+	const trick = Buffer.from("#EXTM3U\n#EXTINF:1,\nhttp://127.0.0.1:1/x.ts\n".padEnd(200, "#"));
+	const { id } = (await call("POST", "/api/uploads", t, { name: "x.mkv", size: trick.length })).body;
+	let r = await call("PUT", `/api/uploads/${id}?offset=0`, t, trick, "application/octet-stream");
+	for (let i = 0; i < 100 && r.status === 200; i++) {
+		await new Promise(f => setTimeout(f, 100));
+		r = await call("GET", `/api/uploads/${id}`, t);
+	}
+	assert.equal(r.status, 422);
 });
 
 test("Drive links are signed and cannot be changed", async () => {

@@ -1,5 +1,5 @@
 import { signal } from "@preact/signals";
-import type { Me, Media, RoomSummary, ServerInfo, Upload } from "../../shared/protocol.ts";
+import type { Me, Media, RoomSummary, ServerInfo, Upload, UploadState } from "../../shared/protocol.ts";
 
 const KEY = "watch.token";
 
@@ -81,7 +81,7 @@ export const api = {
 };
 
 /** Sends a file in chunks. After a dropped connection it asks how much arrived and continues. */
-export async function uploadFile(file: File, progress: (done: number) => void, stop: AbortSignal): Promise<Upload> {
+export async function uploadFile(file: File, progress: (done: number, converting: boolean) => void, stop: AbortSignal): Promise<Upload> {
 	const cfg = info.value ?? (await api.info());
 	const base = cfg.uploadBase;
 	const { id } = await json("POST", `${base}/api/uploads`, { name: file.name, size: file.size });
@@ -93,16 +93,17 @@ export async function uploadFile(file: File, progress: (done: number) => void, s
 			throw new ApiError(0, "Upload cancelled.");
 		}
 		try {
-			const r = await raw(
-				"PUT",
-				`${base}/api/uploads/${id}?offset=${at}`,
-				file.slice(at, at + cfg.chunk),
-				"application/octet-stream",
-			);
+			const url = `${base}/api/uploads/${id}`;
+			// Everything has arrived: the server may still be turning it into an MP4.
+			const r: UploadState =
+				at >= file.size
+					? await json("GET", url)
+					: await raw("PUT", `${url}?offset=${at}`, file.slice(at, at + cfg.chunk), "application/octet-stream");
 			at = r.offset;
 			failures = 0;
-			progress(at / file.size);
 			if (r.upload) return r.upload;
+			progress(r.converting ?? at / file.size, r.converting !== undefined);
+			if (r.converting !== undefined) await new Promise(f => setTimeout(f, 1500));
 		} catch (e) {
 			const s = (e as ApiError).status;
 			if ((s && s !== 409 && s < 500) || ++failures > 8) throw e;

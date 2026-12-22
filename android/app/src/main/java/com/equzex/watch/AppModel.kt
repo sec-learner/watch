@@ -47,6 +47,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 		private set
 	var inPip by mutableStateOf(false)
 	var uploading by mutableStateOf<Float?>(null)
+	var converting by mutableStateOf(false)
 	private var uploadJob: Job? = null
 	/** A link shared from another app, waiting for a room. */
 	var shared by mutableStateOf<String?>(null)
@@ -151,10 +152,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 		uploadJob = run {
 			try {
 				val cr = getApplication<Application>().contentResolver
-				val u = api.upload(cr, uri, info ?: api.info()) { p -> viewModelScope.launch { if (uploading != null) uploading = p } }
+				val u = api.upload(cr, uri, info ?: api.info()) { p, c -> viewModelScope.launch { if (uploading != null) { uploading = p; converting = c } } }
 				add(listOf(Media("file", u.url, u.name)))
 			} finally {
 				uploading = null
+				converting = false
 			}
 		}
 	}

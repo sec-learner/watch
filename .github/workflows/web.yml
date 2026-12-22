@@ -60,6 +60,12 @@ jobs:
           docker run -d --name smoke --read-only --tmpfs /tmp --cap-drop ALL -p 8080:8080 "$IMAGE:latest"
           for i in $(seq 20); do curl -fs localhost:8080/healthz && break; sleep 1; done
           curl -fs localhost:8080/ | grep -q "equzex watch"
+      # The real image, with the memory limit it has on the server, converts one file of every format.
+      - name: Run the server tests inside the image
+        run: >
+          docker run --rm --read-only --tmpfs /tmp:exec --cap-drop ALL --memory 384m --cpus 1.5
+          -v "$PWD/server/test:/app/server/test:ro" "$IMAGE:latest"
+          sh -c 'ffmpeg -version | head -1 && node --test server/test/server.test.ts server/test/units.test.ts'
       # Only main is published, so the server never picks up unfinished work.
       - name: Publish
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

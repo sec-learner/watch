@@ -568,7 +568,7 @@ private fun Queue(m: AppModel, r: RoomState) {
 				Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
 					val up = m.uploading
 					if (up == null) GlyphTextButton(Glyph.Upload, "Upload") { pickVideo.launch("video/*") }
-					else GlyphTextButton(Glyph.Close, "${(up * 100).toInt()}% · Cancel") { m.cancelUpload() }
+					else GlyphTextButton(Glyph.Close, "${if (m.converting) "Converting " else ""}${(up * 100).toInt()}% · Cancel") { m.cancelUpload() }
 					if (m.me?.account == true) OutlinedButton({
 						m.run {
 							val mine = m.api.uploads()

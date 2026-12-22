@@ -225,7 +225,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 		limit(`upload:${req.ip}`, 10, 5);
 		return uploads.start(s, body(req));
 	});
-	app.get("/api/uploads/:id", async req => ({ offset: await uploads.offset(who(req), (req.params as any).id) }));
+	app.get("/api/uploads/:id", async req => uploads.status(who(req), (req.params as any).id));
 	app.put("/api/uploads/:id", { bodyLimit: config.chunk }, async req => {
 		const at = Number((req.query as any).offset);
 		return uploads.append(who(req), (req.params as any).id, at, req.body as NodeJS.ReadableStream as any);

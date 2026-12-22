@@ -6,7 +6,7 @@ import { fileName } from "./fetch.ts";
 
 const HOST = "https://drive.usercontent.google.com";
 const TYPES: Record<string, string> = {
-	mp4: "video/mp4", m4v: "video/mp4", mov: "video/mp4", webm: "video/webm", ogv: "video/ogg",
+	mp4: "video/mp4", m4v: "video/mp4", mov: "video/mp4", webm: "video/webm", mkv: "video/x-matroska", ogv: "video/ogg",
 	mp3: "audio/mpeg", m4a: "audio/mp4", ogg: "audio/ogg", opus: "audio/ogg", flac: "audio/flac", wav: "audio/wav",
 };
 
