@@ -524,7 +524,8 @@ private fun Queue(m: AppModel, r: RoomState) {
 	var busy by remember { mutableStateOf(false) }
 	val context = LocalContext.current
 	val scope = rememberCoroutineScope()
-	val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { it?.let(m::upload) }
+	// The file picker, because Android's photo picker leaves out AVI, WMV and others.
+	val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(m::upload) }
 	val pickSubs = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
 		if (uri != null) m.run {
 			val t = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readNBytesCompat(900_001) } }
@@ -567,7 +568,7 @@ private fun Queue(m: AppModel, r: RoomState) {
 			item("tools") {
 				Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
 					val up = m.uploading
-					if (up == null) GlyphTextButton(Glyph.Upload, "Upload") { pickVideo.launch("video/*") }
+					if (up == null) GlyphTextButton(Glyph.Upload, "Upload") { pickVideo.launch(arrayOf("video/*", "audio/*", "application/octet-stream")) }
 					else GlyphTextButton(Glyph.Close, "${if (m.converting) "Converting " else ""}${(up * 100).toInt()}% · Cancel") { m.cancelUpload() }
 					if (m.me?.account == true) OutlinedButton({
 						m.run {
