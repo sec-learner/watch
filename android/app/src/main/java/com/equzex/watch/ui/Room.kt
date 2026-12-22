@@ -228,7 +228,12 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 		}
 		if (bare) return@Column
 
-		if (r.play.wait) Dim("This video is still being converted. It continues by itself in a moment.")
+		if (r.play.wait) Text(
+			"This video is still being converted. It continues by itself in a moment.",
+			Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+			color = if (full) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+			style = MaterialTheme.typography.bodySmall,
+		)
 		val on = r.play.playing || r.play.wait
 		val may = client.can("playback") && cur != null
 		val live = dur.isInfinite()
