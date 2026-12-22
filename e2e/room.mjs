@@ -1,7 +1,7 @@
 // Two real browsers in one room: upload, sync, and a call where the second person joins late.
-// Run: npm run build && node e2e/room.mjs   (needs Playwright's Chromium and ffmpeg)
+// Run: npm run build && node e2e/room.mjs   (needs Playwright's Chromium)
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -12,8 +12,7 @@ const dir = mkdtempSync(join(tmpdir(), "watch-e2e-"));
 const shots = process.env.SHOTS;
 const port = 8099;
 const base = `http://localhost:${port}`;
-const clip = join(dir, "clip.webm");
-execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc=s=640x360:r=24:d=40", "-f", "lavfi", "-i", "sine=d=40", "-c:v", "libvpx", "-b:v", "400k", "-c:a", "libopus", clip]);
+const clip = join(import.meta.dirname, "fixtures/clip.webm");
 
 const server = spawn("node", ["server/src/index.ts"], {
 	env: { ...process.env, PORT: port, DATA_DIR: join(dir, "data"), PUBLIC_URL: base, STUN_URLS: "" },

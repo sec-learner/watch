@@ -40,13 +40,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      # Package mirrors sometimes hang, so give up early and try again.
-      - run: |
-          for i in 1 2 3; do
-            sudo timeout 90 sh -c 'apt-get update -q && apt-get install -yq --no-install-recommends ffmpeg' && break
-            sleep 5
-          done
-          ffmpeg -version | head -1
       - run: npm install --no-save playwright@1 && npx playwright install chromium
       - run: node e2e/room.mjs
 
