@@ -95,6 +95,11 @@ export async function buildApp(): Promise<FastifyInstance> {
 			: [],
 	);
 
+	// Links to rooms on the previous site.
+	app.get("/room/:id", async (req, reply) =>
+		reply.redirect(`/r/${encodeURIComponent((req.params as { id: string }).id.toLowerCase())}`),
+	);
+
 	// ---- accounts ----
 	app.get(
 		"/api/info",

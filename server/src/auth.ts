@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { promisify } from "node:util";
+import { argon2Verify } from "hash-wasm";
 import type { Me } from "../../shared/protocol.ts";
 import { db } from "./db.ts";
 import { HttpError } from "./errors.ts";
@@ -49,11 +50,26 @@ async function hashPassword(password: string): Promise<string> {
 	return `${salt.toString("base64")}:${(await scrypt(password, salt, 32)).toString("base64")}`;
 }
 
+/** Accounts from the previous site keep its format until they sign in once. */
+let turn: Promise<unknown> = Promise.resolve();
+function checkOldPassword(password: string, stored: string): Promise<boolean> {
+	const [, salt, hash] = stored.split(":");
+	// Each check needs 64 MB of memory, so they run one after another.
+	const result = turn.then(() =>
+		argon2Verify({ password: Buffer.concat([Buffer.from(salt, "base64"), Buffer.from(password)]), hash }),
+	);
+	turn = result.catch(() => {});
+	return result;
+}
+
 async function checkPassword(password: string, stored: string): Promise<boolean> {
+	if (stored.startsWith("argon2:")) return checkOldPassword(password, stored);
 	const [salt, key] = stored.split(":").map(s => Buffer.from(s, "base64"));
 	return crypto.timingSafeEqual(await scrypt(password, salt, 32), key);
 }
-const DUMMY = await hashPassword(token());
+/** A password that nobody knows, for accounts that have none. */
+export const unusablePassword = (): Promise<string> => hashPassword(token());
+const DUMMY = await unusablePassword();
 
 /** Trims and removes control and direction-override characters. */
 export function cleanText(v: unknown, max: number): string {
@@ -126,8 +142,10 @@ export async function login(body: { login?: unknown; password?: unknown }): Prom
 	const id = cleanText(body.login, 200);
 	const u = q.userByLogin.get(id, id) as unknown as User | undefined;
 	// Always hash, so timing does not reveal whether the account exists.
-	const ok = await checkPassword(String(body.password ?? "").slice(0, 200), u?.pass ?? DUMMY);
+	const password = String(body.password ?? "").slice(0, 200);
+	const ok = await checkPassword(password, u?.pass ?? DUMMY);
 	if (!u || !ok) throw new HttpError(401, "Wrong name or password.");
+	if (u.pass.startsWith("argon2:")) q.setPass.run(await hashPassword(password), u.id);
 	return newUserSession(u);
 }
 

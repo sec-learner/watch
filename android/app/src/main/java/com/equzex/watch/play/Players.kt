@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -181,6 +182,8 @@ private class WebPlayer(c: Context, page: String, origin: String, private val ev
 	override val view: WebView = WebView(c)
 
 	init {
+		// Without this a WebView sizes itself to its content, and "height: 100%" becomes zero.
+		view.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
 		view.setBackgroundColor(Color.BLACK)
 		view.settings.apply {
 			javaScriptEnabled = true

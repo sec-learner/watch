@@ -498,7 +498,7 @@ private fun Tabs(m: AppModel, r: RoomState, members: List<Member>, modifier: Mod
 	Column(modifier) {
 		PrimaryTabRow(tab, containerColor = MaterialTheme.colorScheme.background) {
 			listOf(if (r.queue.isEmpty()) "Queue" else "Queue ${r.queue.size}", "Chat", "People ${members.size}", "Room").forEachIndexed { i, t ->
-				Tab(tab == i, { tab = i }, text = {
+				Tab(tab == i, { tab = i }, unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant, text = {
 					Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
 						Text(t, maxLines = 1)
 						if (i == 1 && tab != 1 && lines != read) Badge(containerColor = Cyan)

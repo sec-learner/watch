@@ -100,7 +100,37 @@ Sab theek lage to purana roko (delete nahi hota):
 cd ~/equzex-watch && docker compose -f docker/docker-compose.equzex.yml stop
 ```
 
-`equzex-coturn` ko mat rokna, calls usi se chalti hain. Purane accounts, rooms aur uploads naye app me nahi aate, sab naye banenge.
+`equzex-coturn` ko mat rokna, calls usi se chalti hain. 
+
+### Purane accounts, rooms aur videos laana
+
+Nginx badalne se theek pehle ye karo. Purane database ko sirf **padha** jata hai, usme kuch badalta nahi.
+Purane videos copy hote hain, isliye pehle dekho ki disk me utni jagah hai:
+
+```bash
+sudo du -sh /var/www/equzex-videos && df -h /
+```
+
+```bash
+cd ~/watch && docker compose pull && docker compose up -d && docker compose stop && curl -fsSO https://raw.githubusercontent.com/sec-learner/watch/main/docs/export-old.sql
+```
+
+```bash
+docker exec -i equzex-postgres psql -v ON_ERROR_STOP=1 -U equzex -d equzex -At < export-old.sql | docker compose run --rm -T -v /var/www/equzex-videos:/old:ro web node --disable-warning=ExperimentalWarning server/src/import.ts /old
+```
+
+```bash
+docker compose start
+```
+
+Aakhri line batati hai kitne accounts, rooms aur videos aaye. Command dobara chalane se kuch double nahi hota.
+
+- Log apne **purane password** se hi sign in karenge (naam ya email se).
+- Permanent rooms, unke malik aur roles aate hain. Purane link `/room/naam` naye room par le jaate hain.
+- Room permissions default ho jati hain, "private" room "unlisted" ban jata hai.
+- Library me save kiye videos aate hain. Guest uploads (jo waise bhi 12 ghante me mit jate hain) nahi aate.
+- Sirf Discord se bane accounts ko email se password reset karna hoga.
+- Sab theek hone ke baad purane videos ka folder hata kar jagah khali kar sakte ho.
 
 ### Update
 

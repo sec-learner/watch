@@ -174,3 +174,61 @@ test("no token, no access; internal details stay inside", async () => {
 	assert.equal((await fetch(`${base}/media/..%2fwatch.db`)).status >= 400, true);
 	assert.equal((await new Client("bad", "nope").take("error")).code, "auth");
 });
+
+test("import from the previous site: old passwords, rooms and videos", async () => {
+	const { importOld } = await import("../src/import.ts");
+	const old = fs.mkdtempSync(path.join(os.tmpdir(), "watch-old-"));
+	const video = "0f8fad5b-d9cb-469f-a165-70867728950e";
+	fs.writeFileSync(path.join(old, `${video}.mp4`), "old video");
+	// Made with the argon2 package that the previous site used.
+	const pass = {
+		salt: "SPb5krgM6mbhXP8dWdzo9IH/Yb3r4phrzUFgX1g0r8UhlXsgnOejpDAeQvhYGtqPEexT1Qxlg4dYqxh7BMEiTDeMIGmE8eyTMe2VwBe54ijUgx9wWUYnZXacx7pe8jzdKHIbR0+v0fHu5uzvakfpk2/AUaha3J9ytO6vKsv9Kpg=",
+		hash: "JGFyZ29uMmlkJHY9MTkkbT02NTUzNix0PTMscD00JHdlTUYwcnYrem9lTWNOZFJOOWVobEEkMUFBNTl0MXJYeW5DVmhTZW96UFFGR3lFeExrRFJSQSt4L0U5Ymh5SWcyOA==",
+	};
+	await call("POST", "/api/auth/register", undefined, { name: "Taken", password: "something1" });
+	const user = (id: number, username: string, email: string | null, p: { salt: string | null; hash: string | null }) =>
+		({ id, username, email, ...p, created: 1000 });
+	const data = {
+		users: [
+			user(7, "oldasha", "asha@old.test", pass),
+			user(9, "taken", null, pass),
+			user(11, "discordian", null, { salt: null, hash: null }),
+		],
+		rooms: [
+			{ name: "Movie-Night", title: "Movies", visibility: "private", mode: "dj", owner: 7, admins: [9], mods: null, trusted: null },
+			{ name: "orphan", title: "", visibility: "public", mode: "manual", owner: null, admins: null, mods: null, trusted: null },
+		],
+		uploads: [
+			{ id: video, name: "holiday.mp4", ext: "mp4", size: 9, owner: 7, created: 2000 },
+			{ id: "1f8fad5b-d9cb-469f-a165-70867728950e", name: "lost.mp4", ext: "mp4", size: 9, owner: 7, created: 2000 },
+		],
+	};
+	const first = await importOld(data, old);
+	assert.deepEqual([first.users, first.rooms, first.uploads], [3, 1, 1]);
+	const again = await importOld(data, old);
+	assert.deepEqual([again.users, again.rooms, again.uploads], [0, 0, 0]);
+
+	const login = (name: string, password: string) => call("POST", "/api/auth/login", undefined, { login: name, password });
+	assert.equal((await login("oldasha", "wrong password")).status, 401);
+	assert.equal((await login("discordian", "old password 1")).status, 401);
+	const t = (await login("asha@old.test", "old password 1")).body.token;
+	assert.ok(t);
+	assert.equal((await login("oldasha", "old password 1")).status, 200, "still works after the format was replaced");
+	// Straight to the function: the limit on sign-ins per minute is used up by now.
+	const { login: signIn } = await import("../src/auth.ts");
+	assert.ok(await signIn({ login: "taken2", password: "old password 1" }), "renamed because the name was in use");
+
+	const rooms = (await call("GET", "/api/rooms/mine", t)).body;
+	assert.equal(rooms[0].id, "movie-night");
+	const c = new Client(t, "movie-night");
+	const { room } = (await c.take("welcome")) as any;
+	assert.equal(room.mode, "repeat");
+	assert.equal(room.visibility, "unlisted");
+	c.ws.close();
+
+	const lib = (await call("GET", "/api/uploads", t)).body;
+	assert.equal(lib[0].name, "holiday.mp4");
+	assert.equal(await (await fetch(`${base}/media/${video}.mp4`)).text(), "old video");
+	const r = await fetch(`${base}/room/Movie-Night`, { redirect: "manual" });
+	assert.equal(r.headers.get("location"), "/r/movie-night");
+});

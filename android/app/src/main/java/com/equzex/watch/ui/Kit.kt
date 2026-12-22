@@ -1,5 +1,6 @@
 package com.equzex.watch.ui
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import coil3.compose.AsyncImage
 import com.equzex.watch.net.MediaLike
 import com.equzex.watch.net.clock
@@ -74,6 +77,15 @@ fun AppTheme(name: String, content: @Composable () -> Unit) {
 		)
 		"midnight" -> dark(Color.Black, Color(0xFF0B0D12), Color(0xFF171B24))
 		else -> dark(Color(0xFF0D0F14), Color(0xFF161A23), Color(0xFF202633))
+	}
+	// The status bar icons follow the theme picked here, not the one of the phone.
+	LocalActivity.current?.window?.let { w ->
+		SideEffect {
+			WindowCompat.getInsetsController(w, w.decorView).run {
+				isAppearanceLightStatusBars = name == "light"
+				isAppearanceLightNavigationBars = name == "light"
+			}
+		}
 	}
 	MaterialTheme(colors, content = content)
 }

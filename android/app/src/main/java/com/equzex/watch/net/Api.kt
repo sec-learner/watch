@@ -57,7 +57,7 @@ class Api(private val prefs: SharedPreferences) {
 			}
 			if (code !in 200..299) {
 				val msg = runCatching { AppJson.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.contentOrNull }.getOrNull()
-				throw ApiError(code, msg ?: "Something went wrong.")
+				throw ApiError(code, msg ?: "This server does not answer like equzex watch (error $code).")
 			}
 			text
 		}

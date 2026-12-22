@@ -50,6 +50,11 @@ const migrations = [
 		expires INTEGER
 	);
 	CREATE INDEX uploads_uid ON uploads(uid);`,
+	// Which accounts came from the previous site, so an import can be repeated.
+	`CREATE TABLE imported (
+		old_id INTEGER PRIMARY KEY,
+		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
+	);`,
 ];
 
 const { user_version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
