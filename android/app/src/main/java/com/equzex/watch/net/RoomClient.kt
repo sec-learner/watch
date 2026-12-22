@@ -1,6 +1,7 @@
 package com.equzex.watch.net
 
 import android.os.SystemClock
+import android.util.Log
 import kotlin.math.min
 import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
@@ -117,7 +118,14 @@ class RoomClient(private val api: Api, private val scope: CoroutineScope) {
 			}
 			override fun onMessage(webSocket: WebSocket, text: String) {
 				val m = runCatching { AppJson.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
-				onMain { receive(m) }
+				onMain {
+					try {
+						receive(m)
+					} catch (e: RuntimeException) {
+						// A server newer than this app may send something unknown.
+						Log.w("room", "message ignored: ${e.message}")
+					}
+				}
 			}
 			override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
 				webSocket.close(1000, null)

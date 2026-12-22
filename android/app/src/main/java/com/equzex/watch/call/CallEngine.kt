@@ -14,6 +14,7 @@ import com.equzex.watch.net.AppJson
 import com.equzex.watch.net.CallEvent
 import com.equzex.watch.net.CallState
 import com.equzex.watch.net.RoomClient
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CoroutineScope
@@ -24,10 +25,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.int
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -283,17 +285,20 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 			}
 			is CallEvent.Signal -> {
 				if (phase.value != Phase.Yes) return
-				val isOffer = (e.data["sdp"] as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull == "offer"
+				val isOffer = ((e.data["sdp"] as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull == "offer"
 				val p = peers[e.from] ?: (if (isOffer) create(e.from, caller = false) else null) ?: return
 				p.inbox.trySend(e.data)
 			}
 		}
 	}
 
+	/** Signals are written by other people, so nothing in them may bring the app down. */
 	private suspend fun guarded(f: suspend () -> Unit) {
 		try {
 			f()
-		} catch (e: SdpException) {
+		} catch (e: CancellationException) {
+			throw e
+		} catch (e: Exception) {
 			android.util.Log.w("call", "negotiation failed: ${e.message}")
 		}
 	}
@@ -371,7 +376,7 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 		(data["ice"] as? JsonObject)?.let { c ->
 			val ice = IceCandidate(
 				c["sdpMid"]?.jsonPrimitive?.contentOrNull ?: "",
-				c["sdpMLineIndex"]?.jsonPrimitive?.int ?: 0,
+				c["sdpMLineIndex"]?.jsonPrimitive?.intOrNull ?: 0,
 				c["candidate"]?.jsonPrimitive?.contentOrNull ?: "",
 			)
 			if (p.pc.remoteDescription == null) p.early += ice else p.pc.addIceCandidate(ice)
