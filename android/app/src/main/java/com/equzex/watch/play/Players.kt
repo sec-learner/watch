@@ -1,0 +1,269 @@
+package com.equzex.watch.play
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.view.View
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.annotation.OptIn
+import androidx.core.net.toUri
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.ui.PlayerView
+import com.equzex.watch.net.QueueItem
+
+interface PlayerEvents {
+	fun ended()
+	fun buffering(on: Boolean)
+	fun error(message: String)
+}
+
+/** What the sync loop needs from any player. Mirrors web/src/players.ts. */
+interface SyncPlayer {
+	val view: View
+	/** Small speed changes hide drift better than jumps. */
+	val smooth: Boolean
+	val ready: Boolean
+	val paused: Boolean
+	val time: Double
+	/** 0 while unknown, infinite for live streams. */
+	val duration: Double
+	fun play()
+	fun pause()
+	fun seek(s: Double)
+	fun rate(r: Double)
+	fun subtitles(url: String?)
+	fun release()
+}
+
+fun createPlayer(c: Context, item: QueueItem, origin: String, ev: PlayerEvents): SyncPlayer = when (item.kind) {
+	"youtube" -> WebPlayer(c, youtubePage(item.ref, origin), origin, ev)
+	"vimeo" -> WebPlayer(c, vimeoPage(item.ref), origin, ev)
+	else -> NativePlayer(c, item, ev)
+}
+
+@OptIn(UnstableApi::class)
+private class NativePlayer(c: Context, private val item: QueueItem, ev: PlayerEvents) : SyncPlayer {
+	private val exo = ExoPlayer.Builder(c).build()
+	private var subs = item.subs
+	override val view = PlayerView(c).apply {
+		useController = false
+		setShutterBackgroundColor(Color.BLACK)
+		player = exo
+	}
+	override val smooth = true
+	override val ready get() = exo.playbackState == Player.STATE_READY || exo.playbackState == Player.STATE_ENDED
+	override val paused get() = !exo.playWhenReady
+	override val time get() = exo.currentPosition / 1000.0
+	override val duration: Double
+		get() = when {
+			exo.isCurrentMediaItemLive -> Double.POSITIVE_INFINITY
+			exo.duration == C.TIME_UNSET -> 0.0
+			else -> exo.duration / 1000.0
+		}
+
+	init {
+		exo.setSeekParameters(SeekParameters.EXACT)
+		exo.addListener(object : Player.Listener {
+			override fun onPlaybackStateChanged(s: Int) {
+				ev.buffering(s == Player.STATE_BUFFERING)
+				if (s == Player.STATE_ENDED) ev.ended()
+			}
+			override fun onPlayerError(e: PlaybackException) = ev.error("This video could not be played. The link may be broken or blocked by its site.")
+		})
+		load(0)
+	}
+
+	private fun load(at: Long) {
+		val b = MediaItem.Builder().setUri(item.ref)
+		when (item.kind) {
+			"hls" -> b.setMimeType(MimeTypes.APPLICATION_M3U8)
+			"dash" -> b.setMimeType(MimeTypes.APPLICATION_MPD)
+		}
+		subs?.let {
+			b.setSubtitleConfigurations(
+				listOf(
+					MediaItem.SubtitleConfiguration.Builder(it.toUri())
+						.setMimeType(MimeTypes.TEXT_VTT)
+						.setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+						.build(),
+				),
+			)
+		}
+		exo.setMediaItem(b.build(), at)
+		exo.prepare()
+	}
+
+	override fun play() = exo.play()
+	override fun pause() = exo.pause()
+	override fun seek(s: Double) = exo.seekTo((s * 1000).toLong())
+	override fun rate(r: Double) {
+		exo.playbackParameters = PlaybackParameters(r.toFloat())
+	}
+	override fun subtitles(url: String?) {
+		if (url == subs) return
+		subs = url
+		load(exo.currentPosition)
+	}
+	override fun release() {
+		view.player = null
+		exo.release()
+	}
+}
+
+/** YouTube and Vimeo may only be played with their own web player. */
+@SuppressLint("SetJavaScriptEnabled")
+private class WebPlayer(c: Context, page: String, origin: String, private val ev: PlayerEvents) : SyncPlayer {
+	override val smooth = false
+	override var ready = false
+		private set
+	override var paused = true
+		private set
+	override var duration = 0.0
+		private set
+	private var lastTime = 0.0
+	private var lastAt = 0L
+	private var speed = 1.0
+	private var gone = false
+	override val time get() = if (paused) lastTime else lastTime + (System.nanoTime() - lastAt) / 1e9 * speed
+
+	/** Called by the page. Any frame can reach it, so it takes nothing but numbers. */
+	private val bridge = object {
+		private fun main(f: () -> Unit) = view.post { if (!gone) f() }
+
+		@JavascriptInterface
+		fun tick(t: Double, d: Double, state: Int) {
+			main {
+				ready = true
+				lastTime = t
+				lastAt = System.nanoTime()
+				if (d > 0) duration = d
+				paused = state != 1 && state != 3
+			}
+		}
+
+		@JavascriptInterface
+		fun state(s: Int) {
+			main {
+				if (s == 0) ev.ended()
+				ev.buffering(s == 3)
+			}
+		}
+
+		@JavascriptInterface
+		fun error(code: Int) {
+			main {
+				ev.error(
+					when (code) {
+						100 -> "This video was removed or is private."
+						101, 150 -> "The owner does not allow this video outside its own site."
+						-1 -> "The player could not be loaded. Check your connection."
+						else -> "This video could not be played."
+					},
+				)
+			}
+		}
+	}
+
+	override val view: WebView = WebView(c)
+
+	init {
+		view.setBackgroundColor(Color.BLACK)
+		view.settings.apply {
+			javaScriptEnabled = true
+			domStorageEnabled = true
+			mediaPlaybackRequiresUserGesture = false
+			allowFileAccess = false
+		}
+		view.webChromeClient = WebChromeClient()
+		view.webViewClient = object : WebViewClient() {
+			override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
+				if (!r.isForMainFrame) return false
+				// A tapped title or logo opens in its own app, not inside the player.
+				if (r.hasGesture() && r.url.scheme == "https")
+					runCatching { v.context.startActivity(Intent(Intent.ACTION_VIEW, r.url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+				return true
+			}
+		}
+		view.addJavascriptInterface(bridge, "App")
+		view.loadDataWithBaseURL("$origin/", page, "text/html", "utf-8", null)
+	}
+
+	private fun js(code: String) = view.evaluateJavascript(code, null)
+	override fun play() = js("cmd.play()")
+	override fun pause() = js("cmd.pause()")
+	override fun seek(s: Double) {
+		lastTime = s
+		lastAt = System.nanoTime()
+		js("cmd.seek($s)")
+	}
+	override fun rate(r: Double) {
+		speed = r
+		js("cmd.rate($r)")
+	}
+	override fun subtitles(url: String?) = Unit
+	override fun release() {
+		gone = true
+		view.stopLoading()
+		view.destroy()
+	}
+}
+
+private const val HEAD = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<style>html,body,#p,iframe{margin:0;width:100%;height:100%;background:#000;border:0;overflow:hidden}</style></head><body><div id="p"></div>"""
+
+// The id was checked by the server and again here, because it becomes part of a page.
+private fun safeId(id: String) = id.filter { it.isLetterOrDigit() || it in "-_/" }
+
+private fun youtubePage(id: String, origin: String) = """$HEAD<script>
+var y, cmd = { play(){}, pause(){}, seek(){}, rate(){} };
+function onYouTubeIframeAPIReady() {
+	y = new YT.Player('p', {
+		videoId: '${safeId(id)}', width: '100%', height: '100%',
+		playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, fs: 0, origin: '${Uri.parse(origin).let { "${it.scheme}://${it.authority}" }}' },
+		events: {
+			onReady() {
+				cmd = { play: () => y.playVideo(), pause: () => y.pauseVideo(), seek: s => y.seekTo(s, true), rate: r => y.setPlaybackRate(r) };
+				setInterval(() => App.tick(y.getCurrentTime() || 0, y.getDuration() || 0, y.getPlayerState()), 250);
+			},
+			onStateChange: e => App.state(e.data),
+			onError: e => App.error(e.data)
+		}
+	});
+}
+</script><script src="https://www.youtube.com/iframe_api" onerror="App.error(-1)"></script></body></html>"""
+
+private fun vimeoPage(ref: String): String {
+	val (id, hash) = safeId(ref).split("/").let { it[0] to it.getOrNull(1) }
+	return """$HEAD<script src="https://player.vimeo.com/api/player.js" onerror="App.error(-1)"></script><script>
+var cmd = { play(){}, pause(){}, seek(){}, rate(){} }, no = () => {};
+var v = new Vimeo.Player('p', { url: 'https://vimeo.com/$id${if (hash != null) "/$hash" else ""}', controls: false }), t = 0, d = 0, s = 2;
+v.on('timeupdate', e => { t = e.seconds; });
+v.on('seeked', e => { t = e.seconds; });
+v.on('play', () => { s = 1; App.state(1); });
+v.on('pause', () => { s = 2; App.state(2); });
+v.on('ended', () => { s = 2; App.state(0); });
+v.on('bufferstart', () => App.state(3));
+v.on('bufferend', () => App.state(s));
+v.on('error', e => { if (e.name !== 'NotAllowedError') App.error(0); });
+v.ready().then(() => v.getDuration()).then(x => {
+	d = x;
+	cmd = { play: () => v.play().catch(no), pause: () => v.pause().catch(no), seek: x => { t = x; v.setCurrentTime(x).catch(no); }, rate: r => v.setPlaybackRate(r).catch(no) };
+	setInterval(() => App.tick(t, d, s), 250);
+}).catch(() => App.error(0));
+</script></body></html>"""
+}

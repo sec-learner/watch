@@ -1,0 +1,28 @@
+# Own project name, container name, network and volume, so nothing here touches
+# the other containers on the same machine.
+name: equzex-watch-app
+
+services:
+  web:
+    image: ghcr.io/sec-learner/watch:${WATCH_TAG:-latest}
+    container_name: equzex-watch-app
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      # Only reachable from this machine; nginx puts it on the internet.
+      - "127.0.0.1:${WATCH_PORT:-8090}:8080"
+    volumes:
+      - data:/data
+    mem_limit: 384m
+    cpus: 1.5
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  data:

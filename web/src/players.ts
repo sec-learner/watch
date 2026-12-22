@@ -1,0 +1,237 @@
+import type { Media } from "../../shared/protocol.ts";
+
+export interface PlayerEvents {
+	ended(): void;
+	buffering(on: boolean): void;
+	error(message: string): void;
+	/** The browser wants a click before it plays sound. */
+	blocked(): void;
+}
+
+export interface Player {
+	play(): void;
+	pause(): void;
+	paused(): boolean;
+	seek(s: number): void;
+	time(): number;
+	/** 0 while unknown, Infinity for live streams. */
+	duration(): number;
+	rate(r: number): void;
+	volume(v: number): void;
+	destroy(): void;
+	/** Small speed changes hide drift better than jumps. Only native video supports them well. */
+	smooth: boolean;
+	video?: HTMLVideoElement;
+	subtitles?(url: string | undefined): void;
+}
+
+async function html5(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Player> {
+	const v = document.createElement("video");
+	v.playsInline = true;
+	v.preload = "auto";
+	el.append(v);
+	let gone = false;
+	v.addEventListener("ended", () => ev.ended());
+	v.addEventListener("waiting", () => ev.buffering(true));
+	for (const e of ["playing", "canplay", "pause"]) v.addEventListener(e, () => ev.buffering(false));
+	const failed = () => !gone && ev.error("This video could not be played. The link may be broken or blocked by its site.");
+	v.addEventListener("error", failed);
+
+	let closeStream = () => {};
+	if (m.kind === "hls" && !v.canPlayType("application/vnd.apple.mpegurl")) {
+		const { default: Hls } = await import("hls.js");
+		const hls = new Hls();
+		hls.on(Hls.Events.ERROR, (_e, d) => {
+			if (!d.fatal) return;
+			if (d.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+			else failed();
+		});
+		hls.loadSource(m.ref);
+		hls.attachMedia(v);
+		closeStream = () => hls.destroy();
+	} else if (m.kind === "dash") {
+		const { MediaPlayer } = await import("dashjs");
+		const dash = MediaPlayer().create();
+		dash.initialize(v, m.ref, false);
+		dash.on("error", failed);
+		closeStream = () => dash.destroy();
+	} else v.src = m.ref;
+
+	let blob = "";
+	return {
+		smooth: true,
+		video: v,
+		play() {
+			v.play().catch((e: DOMException) => e.name === "NotAllowedError" && !gone && ev.blocked());
+		},
+		pause: () => v.pause(),
+		paused: () => v.paused,
+		seek: s => {
+			v.currentTime = s;
+		},
+		time: () => v.currentTime,
+		duration: () => v.duration || 0,
+		rate: r => {
+			if (v.playbackRate !== r) v.playbackRate = r;
+		},
+		volume: x => {
+			v.volume = x;
+			v.muted = x === 0;
+		},
+		async subtitles(url) {
+			v.querySelector("track")?.remove();
+			URL.revokeObjectURL(blob);
+			if (!url) return;
+			// Loaded by hand, because <track> refuses files from another domain.
+			const r = await fetch(url).catch(() => null);
+			if (!r?.ok || gone) return;
+			blob = URL.createObjectURL(await r.blob());
+			const t = document.createElement("track");
+			t.kind = "subtitles";
+			t.label = "Subtitles";
+			t.src = blob;
+			t.default = true;
+			v.append(t);
+			t.track.mode = "showing";
+		},
+		destroy() {
+			gone = true;
+			closeStream();
+			URL.revokeObjectURL(blob);
+			v.removeAttribute("src");
+			v.load();
+			v.remove();
+		},
+	};
+}
+
+let ytApi: Promise<any> | null = null;
+function loadYouTube(): Promise<any> {
+	ytApi ??= new Promise((resolve, reject) => {
+		const w = window as any;
+		w.onYouTubeIframeAPIReady = () => resolve(w.YT);
+		const s = document.createElement("script");
+		s.src = "https://www.youtube.com/iframe_api";
+		s.onerror = () => {
+			ytApi = null;
+			reject(new Error("YouTube could not be loaded. An ad blocker may be blocking it."));
+		};
+		document.head.append(s);
+	});
+	return ytApi;
+}
+
+const YT_ERRORS: Record<number, string> = {
+	100: "This video was removed or is private.",
+	101: "The owner does not allow this video outside YouTube.",
+	150: "The owner does not allow this video outside YouTube.",
+};
+
+async function youtube(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Player> {
+	const YT = await loadYouTube();
+	const slot = document.createElement("div");
+	el.append(slot);
+	let watchdog: ReturnType<typeof setTimeout> | undefined;
+	const p: any = await new Promise(resolve => {
+		const player = new YT.Player(slot, {
+			videoId: m.ref,
+			width: "100%",
+			height: "100%",
+			playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, origin: location.origin },
+			events: {
+				onReady: () => resolve(player),
+				onStateChange: (e: { data: number }) => {
+					if (e.data === 0) ev.ended();
+					ev.buffering(e.data === 3);
+					if (e.data === 1 || e.data === 3) clearTimeout(watchdog);
+				},
+				onError: (e: { data: number }) => ev.error(YT_ERRORS[e.data] ?? "YouTube could not play this video."),
+			},
+		});
+	});
+	return {
+		smooth: false,
+		play() {
+			p.playVideo();
+			clearTimeout(watchdog);
+			// YouTube does not say when autoplay was refused, so notice that nothing happened.
+			watchdog = setTimeout(() => [-1, 2, 5].includes(p.getPlayerState?.()) && ev.blocked(), 3000);
+		},
+		pause() {
+			clearTimeout(watchdog);
+			p.pauseVideo();
+		},
+		paused: () => ![1, 3].includes(p.getPlayerState?.()),
+		seek: s => p.seekTo(s, true),
+		time: () => p.getCurrentTime?.() ?? 0,
+		duration: () => p.getDuration?.() ?? 0,
+		rate: r => p.setPlaybackRate(r),
+		volume(v) {
+			if (v === 0) p.mute();
+			else {
+				p.unMute();
+				p.setVolume(v * 100);
+			}
+		},
+		destroy() {
+			clearTimeout(watchdog);
+			p.destroy();
+		},
+	};
+}
+
+async function vimeo(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Player> {
+	const { default: Vimeo } = await import("@vimeo/player");
+	const [id, h] = m.ref.split("/");
+	const slot = document.createElement("div");
+	slot.className = "vimeo";
+	el.append(slot);
+	const p = new Vimeo(slot, { url: `https://vimeo.com/${id}${h ? `/${h}` : ""}`, controls: false, responsive: false } as any);
+	let time = 0;
+	let at = Date.now();
+	let dur = 0;
+	let isPaused = true;
+	let rate = 1;
+	const mark = (s: number) => {
+		time = s;
+		at = Date.now();
+	};
+	p.on("timeupdate", (d: any) => mark(d.seconds));
+	p.on("seeked", (d: any) => mark(d.seconds));
+	p.on("play", () => {
+		mark(time);
+		isPaused = false;
+	});
+	p.on("pause", () => (isPaused = true));
+	p.on("ended", () => ev.ended());
+	p.on("bufferstart", () => ev.buffering(true));
+	p.on("bufferend", () => ev.buffering(false));
+	p.on("error", (e: any) => e.name !== "NotAllowedError" && ev.error("Vimeo could not play this video."));
+	await p.ready();
+	dur = await p.getDuration();
+	const ignore = () => {};
+	return {
+		smooth: false,
+		play: () => void p.play().catch((e: Error) => e.name === "NotAllowedError" && ev.blocked()),
+		pause: () => void p.pause().catch(ignore),
+		paused: () => isPaused,
+		seek(s) {
+			mark(s);
+			p.setCurrentTime(s).catch(ignore);
+		},
+		time: () => (isPaused ? time : time + ((Date.now() - at) / 1000) * rate),
+		duration: () => dur,
+		rate(r) {
+			rate = r;
+			p.setPlaybackRate(r).catch(ignore);
+		},
+		volume: v => void p.setVolume(v).catch(ignore),
+		destroy: () => void p.destroy().catch(ignore),
+	};
+}
+
+export function createPlayer(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Player> {
+	if (m.kind === "youtube") return youtube(el, m, ev);
+	if (m.kind === "vimeo") return vimeo(el, m, ev);
+	return html5(el, m, ev);
+}

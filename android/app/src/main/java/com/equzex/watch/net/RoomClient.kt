@@ -1,0 +1,209 @@
+package com.equzex.watch.net
+
+import android.os.SystemClock
+import kotlin.math.min
+import kotlin.random.Random
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+
+data class Closed(val code: String, val message: String)
+data class Floating(val id: Long, val emoji: String, val name: String, val x: Float)
+
+sealed interface CallEvent {
+	/** The connection was renewed, and with it every connection id. */
+	data object Reset : CallEvent
+	data class Peers(val ids: List<String>) : CallEvent
+	data class Signal(val from: String, val data: JsonObject) : CallEvent
+}
+
+/** Live connection to one room. Everything here runs on the main thread. */
+class RoomClient(private val api: Api, private val scope: CoroutineScope) {
+	val room = MutableStateFlow<RoomState?>(null)
+	val members = MutableStateFlow<List<Member>>(emptyList())
+	val chat = MutableStateFlow<List<ChatLine>>(emptyList())
+	val online = MutableStateFlow(false)
+	val closed = MutableStateFlow<Closed?>(null)
+	val floats = MutableStateFlow<List<Floating>>(emptyList())
+	val notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
+	var onCall: ((CallEvent) -> Unit)? = null
+	var cid = ""
+		private set
+	var uid = ""
+		private set
+
+	val self: Member? get() = members.value.find { it.cid == cid }
+	fun can(action: String): Boolean = (self?.role ?: 0) >= (room.value?.perms?.get(action) ?: 9)
+	/** Exactly one client acts for the whole room, for example to skip a sponsor. */
+	val isLeader: Boolean get() = members.value.find { it.role >= (room.value?.perms?.get("playback") ?: 9) }?.cid == cid
+
+	// Counted from boot, so that changing the phone's clock does not disturb the sync.
+	private fun local() = SystemClock.elapsedRealtime().toDouble()
+	private var offset = 0.0
+	private var bestTrip = Double.MAX_VALUE
+	fun serverNow(): Double = local() + offset
+
+	private var target: Pair<String, String?>? = null
+	private var ws: WebSocket? = null
+	private var retry: Job? = null
+	private var pinger: Job? = null
+	private var tries = 0
+	private var floatId = 0L
+
+	fun send(type: String, f: JsonObjectBuilder.() -> Unit = {}) {
+		ws?.send(buildJsonObject { put("t", type); f() }.toString())
+	}
+
+	fun enter(id: String, password: String? = null) {
+		leave()
+		target = id to password
+		open()
+	}
+
+	fun leave() {
+		target = null
+		retry?.cancel()
+		pinger?.cancel()
+		ws?.close(1000, null)
+		ws = null
+		tries = 0
+		online.value = false
+		room.value = null
+		members.value = emptyList()
+		chat.value = emptyList()
+		closed.value = null
+	}
+
+	/** Called when the app returns to the front: do not sit out a long retry delay. */
+	fun wake() {
+		if (target != null && !online.value && closed.value == null) {
+			ws?.cancel()
+			open()
+		}
+	}
+
+	private fun open() {
+		val (id, password) = target ?: return
+		retry?.cancel()
+		val req = Request.Builder().url("${api.server}/ws").build()
+		lateinit var mine: WebSocket
+		fun onMain(f: () -> Unit) = scope.launch { if (ws === mine) f() }
+		mine = api.http.newWebSocket(req, object : WebSocketListener() {
+			override fun onOpen(webSocket: WebSocket, response: Response) {
+				onMain {
+					send("hello") {
+						put("token", api.token)
+						put("room", id)
+						if (password != null) put("password", password)
+					}
+				}
+			}
+			override fun onMessage(webSocket: WebSocket, text: String) {
+				val m = runCatching { AppJson.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
+				onMain { receive(m) }
+			}
+			override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+				webSocket.close(1000, null)
+				onMain { lost() }
+			}
+			override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+				onMain { lost() }
+			}
+		})
+		ws = mine
+	}
+
+	private fun lost() {
+		online.value = false
+		pinger?.cancel()
+		ws = null
+		if (closed.value != null || target == null) return
+		val wait = min(1000L shl min(tries++, 5), 15_000L)
+		retry = scope.launch {
+			delay((wait * Random.nextDouble(0.7, 1.3)).toLong())
+			open()
+		}
+	}
+
+	private inline fun <reified T> JsonObject.field(key: String): T = AppJson.decodeFromJsonElement(getValue(key))
+	private fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
+
+	private fun receive(m: JsonObject) {
+		when (m.text("t")) {
+			"welcome" -> {
+				tries = 0
+				cid = m.text("cid")
+				uid = m.text("uid")
+				offset = m.getValue("now").jsonPrimitive.double - local()
+				bestTrip = Double.MAX_VALUE
+				members.value = m.field("members")
+				chat.value = m.field("chat")
+				room.value = m.field("room")
+				online.value = true
+				pinger?.cancel()
+				pinger = scope.launch {
+					repeat(4) { ping(); delay(250) }
+					while (true) { delay(20_000); ping() }
+				}
+				onCall?.invoke(CallEvent.Reset)
+			}
+			"pong" -> {
+				// The quickest round trip gives the most accurate clock.
+				val trip = local() - m.getValue("c").jsonPrimitive.double
+				if (trip <= bestTrip) {
+					bestTrip = trip
+					offset = m.getValue("now").jsonPrimitive.double + trip / 2 - local()
+				}
+				bestTrip += 5
+			}
+			"room" -> room.value = m.field("room")
+			"members" -> members.value = m.field("members")
+			"chat" -> chat.update { (it + m.field<ChatLine>("line")).takeLast(200) }
+			"react" -> {
+				val f = Floating(++floatId, m.text("emoji"), m.text("name"), Random.nextFloat())
+				floats.update { (it + f).takeLast(30) }
+				scope.launch {
+					delay(3000)
+					floats.update { l -> l.filter { it.id != f.id } }
+				}
+			}
+			"callPeers" -> onCall?.invoke(CallEvent.Peers(m.field("peers")))
+			"signal" -> (m["data"] as? JsonObject)?.let { onCall?.invoke(CallEvent.Signal(m.text("from"), it)) }
+			"error" -> failed(m.text("code"), m.text("message"))
+		}
+	}
+
+	private fun ping() = send("ping") { put("c", local()) }
+
+	private fun failed(code: String, message: String) {
+		if (code !in FATAL_ERRORS) {
+			notices.tryEmit(message)
+			return
+		}
+		closed.value = Closed(code, message)
+		val (id, password) = target ?: return
+		if (code == "auth") scope.launch {
+			// Expired guest: get a new identity and come back.
+			runCatching { api.ensureSession() }.onSuccess { if (target?.first == id) enter(id, password) }
+		}
+	}
+
+	fun signal(to: String, data: JsonElement) = send("signal") { put("to", to); put("data", data) }
+}

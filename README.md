@@ -1,0 +1,40 @@
+<img src="web/public/icon.svg" width="72" alt="">
+
+# equzex watch
+
+Watch videos in sync with friends, with chat and voice/video calls built in.
+One server, a web app and a native Android app.
+
+**Rooms**: temporary or permanent, public, unlisted or password protected, with roles and permissions.
+**Playback**: YouTube, Vimeo, PeerTube, HLS, DASH, direct links and your own uploads, with subtitles, speed, queue, voting, loop and SponsorBlock.
+**Together**: chat, clickable times, reactions, voice and video calls, screen sharing.
+**Android**: native Kotlin app with picture-in-picture, share-to-room and calls that go on in the background.
+
+| Folder | What is in it |
+| --- | --- |
+| `server/` | Node server: API, rooms, uploads, SQLite database |
+| `web/` | Web app (Preact) |
+| `shared/` | Messages that server and web app exchange |
+| `android/` | Android app (Kotlin, Compose) |
+| `e2e/` | Test with two real browsers |
+
+## Run it
+
+```bash
+npm ci && npm run build && npm start
+```
+
+Then open http://localhost:8080. Needs Node 22.18 or newer. Settings are listed in [.env.example](.env.example).
+
+Checks: `npm run typecheck`, `npm test`, `node e2e/room.mjs`.
+Android: `cd android && ./gradlew testDebugUnitTest assembleDebug`.
+
+Deploying, signing the APK and daily git commands: [docs/SETUP.md](docs/SETUP.md) (Hinglish).
+
+## License
+
+Copyright (c) 2026 Equzex. All rights reserved. The code is public to read, but it is **not** open source:
+copying, reusing or hosting it, commercially or not, needs written permission. See [LICENSE](LICENSE).
+Third-party libraries keep their own licenses.
+
+YouTube and Vimeo videos play in their official players. equzex is not affiliated with either.

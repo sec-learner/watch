@@ -1,0 +1,760 @@
+import { useSignal } from "@preact/signals";
+import { useEffect, useRef, useState } from "preact/hooks";
+import {
+	type Action, type Media, type QueueMode, type Role, type SettingsPatch, positionAt, REACTIONS, ROLE_NAMES,
+} from "../../shared/protocol.ts";
+import { api, info, me, uploadFile } from "./api.ts";
+import { CallBar, CallTiles } from "./callview.tsx";
+import { hangUp } from "./call.ts";
+import { createPlayer, type Player } from "./players.ts";
+import * as st from "./store.ts";
+import { clock, Field, Form, go, Icon, IconButton, oops, toast } from "./ui.tsx";
+
+const { room, members, chat, send, can } = st;
+
+export function RoomPage(p: { id: string }) {
+	const [tab, setTab] = useState<"queue" | "chat" | "people" | "room">("queue");
+	const read = useSignal(0);
+	useEffect(() => {
+		st.enter(p.id);
+		const seen = () => send({ t: "status", status: document.hidden ? "away" : "ok" });
+		document.addEventListener("visibilitychange", seen);
+		return () => {
+			document.removeEventListener("visibilitychange", seen);
+			hangUp();
+			st.leave();
+		};
+	}, [p.id]);
+
+	const r = room.value;
+	const title = r?.title;
+	useEffect(() => {
+		document.title = title ? `${title} · equzex` : "equzex watch";
+		return () => {
+			document.title = "equzex watch";
+		};
+	}, [title]);
+
+	const stop = st.closed.value;
+	if (stop?.code === "password")
+		return (
+			<div class="page narrow panel">
+				<h2>This room is locked</h2>
+				<Form button="Enter" onSubmit={async f => st.enter(p.id, f.password)}>
+					<Field label="Password">
+						<input name="password" type="password" autocomplete="off" required autofocus />
+					</Field>
+				</Form>
+				{stop.message !== "This room needs a password." && <p class="bad">{stop.message}</p>}
+			</div>
+		);
+	if (stop)
+		return (
+			<div class="center stack">
+				<p>{stop.message}</p>
+				<button onClick={() => go("/")}>Back to home</button>
+			</div>
+		);
+	if (!r) return <p class="center dim">Joining the room…</p>;
+
+	const lines = chat.value.filter(c => c.uid && c.uid !== st.uid.value).length;
+	if (tab === "chat") read.value = lines;
+	const TABS = [
+		["queue", `Queue${r.queue.length ? ` ${r.queue.length}` : ""}`],
+		["chat", "Chat"],
+		["people", `People ${members.value.length}`],
+		["room", "Room"],
+	] as const;
+
+	return (
+		<div class="room">
+			<div class="stagecol">
+				<div class="row roomhead">
+					<h1 class="clip grow">{r.title}</h1>
+					{!st.online.value && <span class="pill bad">Reconnecting…</span>}
+					<button
+						class="row"
+						onClick={async () => {
+							const url = `${location.origin}/r/${r.id}`;
+							if (navigator.share && matchMedia("(pointer: coarse)").matches) await navigator.share({ url }).catch(() => {});
+							else navigator.clipboard.writeText(url).then(() => toast("Link copied."), () => prompt("Room link", url));
+						}}
+					>
+						<Icon name="link" /> Invite
+					</button>
+				</div>
+				<Stage />
+				<div class="row wrap under">
+					<div class="row">
+						{REACTIONS.map(e => (
+							<button key={e} class="emoji" aria-label={`React ${e}`} disabled={!can("chat")} onClick={() => send({ t: "react", emoji: e })}>
+								{e}
+							</button>
+						))}
+					</div>
+					<span class="grow" />
+					<CallBar />
+				</div>
+				<CallTiles />
+			</div>
+			<aside class="side">
+				<div class="tabs" role="tablist">
+					{TABS.map(([id, label]) => (
+						<button key={id} role="tab" aria-selected={tab === id} class={tab === id ? "on" : ""} onClick={() => setTab(id)}>
+							{label}
+							{id === "chat" && tab !== "chat" && lines > read.value && <i class="dot" />}
+						</button>
+					))}
+				</div>
+				{tab === "queue" && <Queue />}
+				{tab === "chat" && <Chat />}
+				{tab === "people" && <People />}
+				{tab === "room" && <Settings />}
+			</aside>
+		</div>
+	);
+}
+
+// ---- player ----
+
+function Stage() {
+	const box = useRef<HTMLDivElement>(null);
+	const frame = useRef<HTMLDivElement>(null);
+	const player = useRef<Player | null>(null);
+	const pos = useSignal(0);
+	const drag = useSignal<number | null>(null);
+	const dur = useSignal(0);
+	const blocked = useSignal(false);
+	const problem = useSignal("");
+	const volume = useSignal(Number(localStorage.getItem("watch.volume") ?? 0.8));
+	const lastVolume = useRef(0.8);
+	const r = room.value!;
+	const cur = r.current;
+
+	const setVolume = (v: number) => {
+		if (v > 0) lastVolume.current = v;
+		volume.value = v;
+		localStorage.setItem("watch.volume", String(v));
+		player.current?.volume(v);
+	};
+
+	// One player per queue entry.
+	useEffect(() => {
+		pos.value = 0;
+		dur.value = cur?.duration ?? 0;
+		blocked.value = false;
+		problem.value = "";
+		if (!cur) return;
+		let gone = false;
+		let p: Player | null = null;
+		let skips: [number, number][] = [];
+		let lastSeek = 0;
+		let lastSkip = 0;
+		let speed = 1;
+		if (cur.kind === "youtube") api.segments(cur.ref).then(s => (skips = s), () => {});
+
+		const tick = () => {
+			const s = room.value;
+			if (!p || !s || s.current?.id !== cur.id) return;
+			const now = Date.now();
+			const want = positionAt(s.play, st.serverNow());
+			const total = p.duration();
+			const live = total === Number.POSITIVE_INFINITY;
+			if (total > 0 && !live && !s.current.duration) send({ t: "duration", id: cur.id, seconds: total });
+			dur.value = live ? Number.POSITIVE_INFINITY : s.current.duration || total;
+			pos.value = live ? p.time() : Math.min(want, dur.value || want);
+			if (blocked.value) return;
+
+			const over = total > 0 && want >= total - 0.3;
+			if (s.play.playing && !over && p.paused()) p.play();
+			if (!s.play.playing && !p.paused()) p.pause();
+
+			const drift = p.time() - want;
+			if (!live && !over && total > 0) {
+				// Embedded players answer slowly, so they get more room and more time between jumps.
+				const limit = !s.play.playing ? 0.3 : p.smooth ? 1 : 1.5;
+				if (Math.abs(drift) > limit && now - lastSeek > (p.smooth ? 1200 : 3000)) {
+					lastSeek = now;
+					p.seek(want);
+				}
+			}
+			let rate = s.play.rate;
+			if (p.smooth && !live && s.play.playing && Math.abs(drift) > 0.12) rate *= drift > 0 ? 0.95 : 1.05;
+			if (rate !== speed) {
+				speed = rate;
+				p.rate(rate);
+			}
+
+			if (s.autoSkip && s.play.playing && st.isLeader() && now - lastSkip > 3000) {
+				const hit = skips.find(([a, b]) => want >= a && want < b - 1);
+				if (hit) {
+					lastSkip = now;
+					send({ t: "seek", pos: hit[1] });
+					toast("Sponsor skipped.");
+				}
+			}
+		};
+		const timer = setInterval(tick, 400);
+		const unsub = room.subscribe(tick);
+
+		createPlayer(frame.current!, cur, {
+			ended: () => send({ t: "ended", id: cur.id }),
+			buffering: on => send({ t: "status", status: on ? "buffering" : document.hidden ? "away" : "ok" }),
+			error: m => (problem.value = m),
+			blocked: () => (blocked.value = true),
+		}).then(
+			made => {
+				if (gone) return made.destroy();
+				p = player.current = made;
+				made.volume(volume.value);
+				made.subtitles?.(room.value?.current?.subs);
+				tick();
+			},
+			e => !gone && (problem.value = e.message),
+		);
+		return () => {
+			gone = true;
+			clearInterval(timer);
+			unsub();
+			p?.destroy();
+			player.current = null;
+			frame.current?.replaceChildren();
+		};
+	}, [cur?.id]);
+
+	useEffect(() => player.current?.subtitles?.(cur?.subs), [cur?.subs]);
+
+	const mayPlay = can("playback") && !!cur;
+	const toggle = () => mayPlay && send({ t: room.value!.play.playing ? "pause" : "play" });
+	const jump = (by: number) => mayPlay && send({ t: "seek", pos: positionAt(room.value!.play, st.serverNow()) + by });
+	const fullscreen = () => {
+		if (document.fullscreenElement) document.exitFullscreen();
+		else if (box.current?.requestFullscreen) box.current.requestFullscreen().catch(() => {});
+		// iPhones only allow it on the video itself.
+		else (player.current?.video as any)?.webkitEnterFullscreen?.();
+	};
+
+	useEffect(() => {
+		const key = (e: KeyboardEvent) => {
+			if (e.ctrlKey || e.metaKey || e.altKey || (e.target as Element).closest("input, textarea, select, button, a, summary")) return;
+			const act: Record<string, () => void> = {
+				" ": toggle, k: toggle, f: fullscreen,
+				ArrowLeft: () => jump(-5), ArrowRight: () => jump(5), j: () => jump(-10), l: () => jump(10),
+				m: () => setVolume(volume.value ? 0 : lastVolume.current),
+				ArrowUp: () => setVolume(Math.min(1, volume.value + 0.05)),
+				ArrowDown: () => setVolume(Math.max(0, volume.value - 0.05)),
+			};
+			if (!act[e.key]) return;
+			e.preventDefault();
+			act[e.key]();
+		};
+		addEventListener("keydown", key);
+		return () => removeEventListener("keydown", key);
+	});
+
+	const live = dur.value === Number.POSITIVE_INFINITY;
+	const shown = drag.value ?? pos.value;
+	const voted = r.skipVotes.includes(st.uid.value);
+	const waiting = members.value.filter(m => m.status === "buffering" && m.cid !== st.cid.value);
+
+	return (
+		<div class="stage" ref={box}>
+			<div class="frame">
+				<div class="mount" ref={frame} />
+				{!cur && (
+					<div class="empty">
+						<img src="/icon.svg" alt="" />
+						<p>Nothing is playing. Add a video from the queue.</p>
+					</div>
+				)}
+				{problem.value && (
+					<div class="empty">
+						<p>{problem.value}</p>
+						<button onClick={() => send({ t: can("skip") ? "skip" : "voteSkip" })}>{can("skip") ? "Skip it" : "Vote to skip"}</button>
+					</div>
+				)}
+				{blocked.value && !problem.value && (
+					<div class="empty">
+						<button
+							class="primary big"
+							onClick={() => {
+								blocked.value = false;
+								player.current?.play();
+							}}
+						>
+							Tap to watch with everyone
+						</button>
+					</div>
+				)}
+			</div>
+			<div class="floats" aria-hidden="true">
+				{st.floats.value.map(f => (
+					<span key={f.id} style={{ left: `${f.x}%` }}>
+						{f.emoji}
+						<small>{f.name}</small>
+					</span>
+				))}
+			</div>
+			<div class="controls">
+				<input
+					class="seek"
+					type="range"
+					aria-label="Position"
+					min={0}
+					max={live ? 1 : dur.value || 1}
+					step={0.1}
+					value={live ? 1 : shown}
+					style={{ "--p": `${live ? 100 : (shown / (dur.value || 1)) * 100}%` }}
+					disabled={!mayPlay || live || !dur.value}
+					onInput={e => (drag.value = Number(e.currentTarget.value))}
+					onChange={e => {
+						send({ t: "seek", pos: Number(e.currentTarget.value) });
+						pos.value = Number(e.currentTarget.value);
+						drag.value = null;
+					}}
+				/>
+				<div class="row">
+					<IconButton icon={r.play.playing ? "pause" : "play"} label={r.play.playing ? "Pause" : "Play"} disabled={!mayPlay} onClick={toggle} />
+					<IconButton icon="replay" label="Back 10 seconds" disabled={!mayPlay || live} onClick={() => jump(-10)} />
+					<IconButton icon="forward" label="Forward 10 seconds" disabled={!mayPlay || live} onClick={() => jump(10)} />
+					{can("skip") ? (
+						<IconButton icon="next" label="Next video" disabled={!cur} onClick={() => send({ t: "skip" })} />
+					) : (
+						<button class={voted ? "on row" : "row"} disabled={!cur} onClick={() => send({ t: "voteSkip" })}>
+							<Icon name="next" /> Skip {r.skipVotes.length}/{r.skipNeeded}
+						</button>
+					)}
+					<span class="time">{live ? "Live" : `${clock(shown)} / ${clock(dur.value)}`}</span>
+					<span class="grow clip dim now">{waiting.length ? `Waiting for ${waiting.map(m => m.name).join(", ")}` : cur?.title}</span>
+					<select
+						aria-label="Speed"
+						value={r.play.rate}
+						disabled={!mayPlay || live}
+						onChange={e => send({ t: "rate", rate: Number(e.currentTarget.value) })}
+					>
+						{[0.5, 0.75, 1, 1.25, 1.5, 2].map(x => (
+							<option key={x} value={x}>
+								{x}×
+							</option>
+						))}
+					</select>
+					<IconButton
+						icon={volume.value ? "volume" : "muted"}
+						label={volume.value ? "Mute" : "Unmute"}
+						onClick={() => setVolume(volume.value ? 0 : lastVolume.current)}
+					/>
+					<input
+						class="vol"
+						type="range"
+						aria-label="Volume"
+						min={0}
+						max={1}
+						step={0.01}
+						value={volume.value}
+						style={{ "--p": `${volume.value * 100}%` }}
+						onInput={e => setVolume(Number(e.currentTarget.value))}
+					/>
+					{cur && !["youtube", "vimeo"].includes(cur.kind) && document.pictureInPictureEnabled && (
+						<IconButton
+							icon="pip"
+							label="Picture in picture"
+							onClick={() =>
+								(document.pictureInPictureElement
+									? document.exitPictureInPicture()
+									: player.current?.video?.requestPictureInPicture()
+								)?.catch(() => {})
+							}
+						/>
+					)}
+					<IconButton icon="full" label="Full screen" onClick={fullscreen} />
+				</div>
+			</div>
+		</div>
+	);
+}
+
+// ---- queue ----
+
+function Queue() {
+	const r = room.value!;
+	const [text, setText] = useState("");
+	const [found, setFound] = useState<Media[] | null>(null);
+	const [busy, setBusy] = useState(false);
+	const [progress, setProgress] = useState<number | null>(null);
+	const cancel = useRef<AbortController | null>(null);
+	const mayAdd = can("add");
+	useEffect(() => () => cancel.current?.abort(), []);
+
+	const add = (items: Media[], next = false) => send({ t: "add", items, next });
+	const submit = async (e: Event) => {
+		e.preventDefault();
+		const q = text.trim();
+		if (!q || busy) return;
+		setBusy(true);
+		try {
+			if (/^https?:\/\//i.test(q)) {
+				const items = await api.resolve(q);
+				if (items.length === 1) {
+					add(items);
+					setText("");
+					setFound(null);
+				} else setFound(items);
+			} else setFound(await api.search(q));
+		} catch (err) {
+			oops(err);
+		}
+		setBusy(false);
+	};
+	const upload = async (file: File) => {
+		cancel.current = new AbortController();
+		setProgress(0);
+		try {
+			const u = await uploadFile(file, setProgress, cancel.current.signal);
+			add([{ kind: "file", ref: u.url, title: u.name }]);
+		} catch (e) {
+			oops(e);
+		}
+		setProgress(null);
+	};
+	const subtitles = async (file: File) => {
+		try {
+			if (file.size > 900_000) throw new Error("That subtitle file is too large.");
+			send({ t: "subs", url: (await api.subtitles(await file.text())).url });
+		} catch (e) {
+			oops(e);
+		}
+	};
+	const pick = (accept: string, then: (f: File) => void) => {
+		const i = document.createElement("input");
+		i.type = "file";
+		i.accept = accept;
+		i.onchange = () => i.files?.[0] && then(i.files[0]);
+		i.click();
+	};
+	const native = r.current && !["youtube", "vimeo"].includes(r.current.kind);
+
+	return (
+		<div class="tab">
+			{mayAdd && (
+				<>
+					<form class="row" onSubmit={submit}>
+						<input
+							class="grow"
+							value={text}
+							onInput={e => setText(e.currentTarget.value)}
+							placeholder={info.value?.search ? "Paste a link or search YouTube" : "Paste a video link"}
+							aria-label="Video link or search"
+						/>
+						<button class="primary" disabled={busy}>
+							{busy ? "…" : "Add"}
+						</button>
+					</form>
+					<div class="row wrap">
+						{progress === null ? (
+							<button class="row" onClick={() => pick("video/*,audio/*,.mkv", upload)}>
+								<Icon name="upload" /> Upload
+							</button>
+						) : (
+							<button class="row" onClick={() => cancel.current?.abort()}>
+								<progress value={progress} /> {Math.floor(progress * 100)}% · Cancel
+							</button>
+						)}
+						{me.value?.account && (
+							<button
+								onClick={() =>
+									api.uploads().then(l => {
+										if (!l.length) toast("You have no uploaded videos yet.");
+										else setFound(l.map(u => ({ kind: "file", ref: u.url, title: u.name })));
+									}, oops)
+								}
+							>
+								My videos
+							</button>
+						)}
+						{native && (
+							<button class="row" onClick={() => (r.current?.subs ? send({ t: "subs", url: "" }) : pick(".srt,.vtt", subtitles))}>
+								<Icon name="cc" /> {r.current?.subs ? "Remove subtitles" : "Subtitles"}
+							</button>
+						)}
+					</div>
+				</>
+			)}
+			{found && (
+				<div class="found">
+					<div class="row">
+						<b class="grow">{found.length ? `${found.length} found` : "Nothing found"}</b>
+						{found.length > 1 && (
+							<button
+								onClick={() => {
+									add(found);
+									setFound(null);
+								}}
+							>
+								Add all
+							</button>
+						)}
+						<IconButton icon="close" label="Close results" onClick={() => setFound(null)} />
+					</div>
+					<ul class="list">
+						{found.map(m => (
+							<li key={m.ref} class="item">
+								<Thumb m={m} />
+								<span class="grow two">{m.title}</span>
+								<IconButton icon="top" label="Play next" onClick={() => add([m], true)} />
+								<IconButton icon="plus" label="Add to queue" onClick={() => add([m])} />
+							</li>
+						))}
+					</ul>
+				</div>
+			)}
+			{r.queue.length > 0 && (
+				<div class="row">
+					<small class="grow">
+						{{ queue: "In order", vote: "Most votes plays next", loop: "Loops forever", repeat: "Repeating the current video" }[r.mode]}
+					</small>
+					<IconButton icon="shuffle" label="Shuffle" disabled={!can("order")} onClick={() => send({ t: "shuffle" })} />
+					<button class="quiet" disabled={!can("remove")} onClick={() => confirm("Remove everything from the queue?") && send({ t: "clear" })}>
+						Clear
+					</button>
+				</div>
+			)}
+			<ul class="list">
+				{(r.mode === "vote" ? r.queue.toSorted((a, b) => b.votes.length - a.votes.length) : r.queue).map((q, i) => (
+					<li key={q.id} class="item">
+						<button class="plain" title="Play now" aria-label={`Play ${q.title} now`} disabled={!can("skip")} onClick={() => send({ t: "playNow", id: q.id })}>
+							<Thumb m={q} />
+						</button>
+						<span class="grow">
+							<span class="two">{q.title}</span>
+							<small>Added by {q.by}</small>
+						</span>
+						{r.mode === "vote" ? (
+							<button class={q.votes.includes(st.uid.value) ? "on row" : "row"} aria-label="Vote" onClick={() => send({ t: "vote", id: q.id })}>
+								<Icon name="up" /> {q.votes.length}
+							</button>
+						) : (
+							can("order") && i > 0 && (
+								<>
+									<IconButton icon="top" label="Move to top" onClick={() => send({ t: "move", id: q.id, to: 0 })} />
+									<IconButton icon="up" label="Move up" onClick={() => send({ t: "move", id: q.id, to: i - 1 })} />
+								</>
+							)
+						)}
+						{can("remove") && <IconButton icon="close" label="Remove" onClick={() => send({ t: "remove", id: q.id })} />}
+					</li>
+				))}
+			</ul>
+			{!r.queue.length && !found && <p class="dim">The queue is empty. YouTube, Vimeo, PeerTube, HLS, DASH and direct video links work.</p>}
+		</div>
+	);
+}
+
+const Thumb = ({ m }: { m: Media }) => (
+	<span class="thumb">
+		{m.thumb && <img src={m.thumb} alt="" loading="lazy" />}
+		{m.duration && <i>{clock(m.duration)}</i>}
+	</span>
+);
+
+// ---- chat ----
+
+function Chat() {
+	const end = useRef<HTMLDivElement>(null);
+	const list = useRef<HTMLDivElement>(null);
+	const stick = useRef(true);
+	const lines = chat.value;
+	useEffect(() => {
+		if (stick.current && list.current) list.current.scrollTop = list.current.scrollHeight;
+	}, [lines]);
+	return (
+		<div class="tab chat">
+			<div
+				class="lines"
+				ref={list}
+				onScroll={e => {
+					const l = e.currentTarget;
+					stick.current = l.scrollHeight - l.scrollTop - l.clientHeight < 60;
+				}}
+			>
+				{lines.map(c =>
+					c.uid ? (
+						<p key={c.id} class={c.uid === st.uid.value ? "mine" : ""}>
+							<b>{c.name}</b> <Rich text={c.text} />
+						</p>
+					) : (
+						<p key={c.id} class="note">
+							{c.text}
+						</p>
+					),
+				)}
+				<div ref={end} />
+			</div>
+			{can("chat") ? (
+				<form
+					class="row"
+					onSubmit={e => {
+						e.preventDefault();
+						const i = e.currentTarget.elements.namedItem("text") as HTMLInputElement;
+						if (!i.value.trim() || !st.online.value) return;
+						stick.current = true;
+						send({ t: "chat", text: i.value });
+						i.value = "";
+					}}
+				>
+					<input name="text" class="grow" maxLength={500} autocomplete="off" placeholder="Message" aria-label="Message" />
+					<button class="ib on" aria-label="Send">
+						<Icon name="send" />
+					</button>
+				</form>
+			) : (
+				<p class="dim">Chat is limited in this room.</p>
+			)}
+		</div>
+	);
+}
+
+/** Makes links clickable, and times like 1:23 jump the video. */
+function Rich({ text }: { text: string }) {
+	return (
+		<>
+			{text.split(/(https?:\/\/\S+|\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b)/).map((s, i) => {
+				if (i % 2 === 0) return s;
+				if (s.startsWith("http"))
+					return (
+						<a key={i} href={s} target="_blank" rel="noreferrer noopener">
+							{s}
+						</a>
+					);
+				const sec = s.split(":").reduce((a, x) => a * 60 + Number(x), 0);
+				return (
+					<button key={i} class="plain link" disabled={!can("playback")} onClick={() => send({ t: "seek", pos: sec })}>
+						{s}
+					</button>
+				);
+			})}
+		</>
+	);
+}
+
+// ---- people ----
+
+function People() {
+	const mine = st.self.value?.role ?? 0;
+	return (
+		<ul class="tab list">
+			{members.value.map(m => (
+				<li key={m.cid} class="row person">
+					<i class={`dot ${m.status}`} title={{ ok: "Watching", buffering: "Buffering", away: "Away" }[m.status]} />
+					<span class="grow clip">
+						{m.name} {m.cid === st.cid.value && <small>(you)</small>}
+					</span>
+					{m.call && <Icon name="phone" />}
+					{can("settings") && m.role < mine ? (
+						<select aria-label={`Role of ${m.name}`} value={m.role} onChange={e => send({ t: "role", uid: m.uid, role: Number(e.currentTarget.value) as Role })}>
+							{ROLE_NAMES.map((n, i) => (i < mine && (i > 1 || i === m.role || (i < m.role && i === 0)) ? <option key={n} value={i}>{i === 0 && m.role > 1 ? "No special role" : n}</option> : null))}
+						</select>
+					) : (
+						m.role > 1 && <small>{ROLE_NAMES[m.role]}</small>
+					)}
+					{can("kick") && m.role < mine && (
+						<button class="quiet" onClick={() => confirm(`Remove ${m.name} for 10 minutes?`) && send({ t: "kick", cid: m.cid })}>
+							Remove
+						</button>
+					)}
+				</li>
+			))}
+		</ul>
+	);
+}
+
+// ---- settings ----
+
+const MODES: [QueueMode, string][] = [
+	["queue", "In order"],
+	["vote", "Vote for next"],
+	["loop", "Loop the queue"],
+	["repeat", "Repeat one"],
+];
+const ACTIONS: [Action, string][] = [
+	["playback", "Play, pause and seek"],
+	["skip", "Skip videos"],
+	["add", "Add videos"],
+	["remove", "Remove videos"],
+	["order", "Reorder the queue"],
+	["chat", "Chat and react"],
+	["call", "Join the call"],
+	["kick", "Remove people"],
+	["settings", "Change settings and roles"],
+];
+
+function Settings() {
+	const r = room.value!;
+	const may = can("settings");
+	const mine = st.self.value?.role ?? 0;
+	const set = (patch: SettingsPatch) => send({ t: "settings", patch });
+	return (
+		<div class="tab stack">
+			{!may && <p class="dim">Only moderators can change these settings.</p>}
+			<Field label="Room name">
+				<input key={r.title} defaultValue={r.title} maxLength={60} disabled={!may} onChange={e => set({ title: e.currentTarget.value })} />
+			</Field>
+			<Field label="What plays next">
+				<select value={r.mode} disabled={!may} onChange={e => set({ mode: e.currentTarget.value as QueueMode })}>
+					{MODES.map(([v, l]) => (
+						<option key={v} value={v}>
+							{l}
+						</option>
+					))}
+				</select>
+			</Field>
+			<label class="check">
+				<input type="checkbox" checked={r.autoSkip} disabled={!may} onChange={e => set({ autoSkip: e.currentTarget.checked })} /> Skip sponsors in YouTube videos
+			</label>
+			<label class="check">
+				<input
+					type="checkbox"
+					checked={r.visibility === "public"}
+					disabled={!may}
+					onChange={e => set({ visibility: e.currentTarget.checked ? "public" : "unlisted" })}
+				/>{" "}
+				Show on the home page
+			</label>
+			{may && (
+				<form
+					class="row"
+					onSubmit={e => {
+						e.preventDefault();
+						const i = e.currentTarget.elements.namedItem("pw") as HTMLInputElement;
+						if (!i.value) return;
+						set({ password: i.value });
+						i.value = "";
+						toast("Password saved.");
+					}}
+				>
+					<input name="pw" type="password" class="grow" autocomplete="new-password" aria-label="Room password" placeholder={r.locked ? "New password" : "Add a password"} />
+					<button>Set</button>
+					{r.locked && (
+						<button type="button" onClick={() => set({ password: "" })}>
+							Remove
+						</button>
+					)}
+				</form>
+			)}
+			<h3>Who can</h3>
+			{ACTIONS.map(([a, label]) => (
+				<label key={a} class="row">
+					<span class="grow">{label}</span>
+					<select value={r.perms[a]} disabled={!may || r.perms[a] > mine} onChange={e => set({ perms: { [a]: Number(e.currentTarget.value) } })}>
+						{["Everyone", "Members", "Trusted", "Moderators", "Owner"].map((n, i) =>
+							(i <= mine && (i > 1 || (a !== "kick" && a !== "settings"))) || i === r.perms[a] ? (
+								<option key={n} value={i}>
+									{n}
+								</option>
+							) : null,
+						)}
+					</select>
+				</label>
+			))}
+		</div>
+	);
+}

@@ -1,0 +1,176 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { after, test } from "node:test";
+import WebSocket from "ws";
+import type { ClientMsg, ServerMsg } from "../../shared/protocol.ts";
+
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "watch-api-"));
+process.env.TURN_URLS = "turn:turn.test:3478";
+process.env.TURN_SECRET = "s3cret";
+const { buildApp } = await import("../src/app.ts");
+const app = await buildApp();
+await app.listen({ port: 0, host: "127.0.0.1" });
+const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+after(() => app.close());
+
+async function call(method: string, url: string, token?: string, body?: unknown, type = "application/json") {
+	const r = await fetch(base + url, {
+		method,
+		headers: { ...(token && { authorization: `Bearer ${token}` }), ...(body !== undefined && { "content-type": type }) },
+		body: body === undefined ? undefined : type === "application/json" ? JSON.stringify(body) : (body as any),
+	});
+	return { status: r.status, body: (await r.json().catch(() => null)) as any };
+}
+const guest = async (name: string) => (await call("POST", "/api/session", undefined, { name })).body.token as string;
+const newRoom = async (token: string, extra = {}) => (await call("POST", "/api/rooms", token, extra)).body.id as string;
+
+class Client {
+	ws = new WebSocket(`${base.replace("http", "ws")}/ws`);
+	seen: ServerMsg[] = [];
+	private waiting: (() => void)[] = [];
+	constructor(token: string, room: string, password?: string) {
+		this.ws.on("open", () => this.send({ t: "hello", token, room, password }));
+		this.ws.on("message", m => {
+			this.seen.push(JSON.parse(String(m)));
+			for (const w of this.waiting.splice(0)) w();
+		});
+	}
+	send(m: ClientMsg) {
+		this.ws.send(JSON.stringify(m));
+	}
+	/** Takes the first message that fits, waiting for it when needed. */
+	async take<T extends ServerMsg["t"]>(t: T, fits: (m: Extract<ServerMsg, { t: T }>) => boolean = () => true) {
+		const until = Date.now() + 3000;
+		for (;;) {
+			const i = this.seen.findIndex(m => m.t === t && fits(m as any));
+			if (i >= 0) return this.seen.splice(i, 1)[0] as Extract<ServerMsg, { t: T }>;
+			if (Date.now() > until) throw new Error(`no ${t}; got ${JSON.stringify(this.seen).slice(0, 500)}`);
+			await new Promise<void>(f => {
+				this.waiting.push(f);
+				setTimeout(f, 200);
+			});
+		}
+	}
+}
+const yt = { kind: "youtube" as const, ref: "dQw4w9WgXcQ", title: "Song", duration: 200 };
+
+test("accounts: register, sign in, change password, sign out", async () => {
+	const reg = await call("POST", "/api/auth/register", undefined, { name: "Asha", email: "a@x.test", password: "password1" });
+	assert.equal(reg.status, 200);
+	assert.equal((await call("POST", "/api/auth/register", undefined, { name: "asha", password: "password1" })).status, 409);
+	assert.equal((await call("POST", "/api/auth/login", undefined, { login: "Asha", password: "nope" })).status, 401);
+	const t = (await call("POST", "/api/auth/login", undefined, { login: "a@x.test", password: "password1" })).body.token;
+	assert.equal((await call("GET", "/api/me", t)).body.account, true);
+	const fresh = await call("POST", "/api/auth/password", t, { current: "password1", password: "password2" });
+	assert.equal(fresh.status, 200);
+	assert.equal((await call("GET", "/api/me", t)).status, 401);
+	await call("POST", "/api/auth/logout", fresh.body.token);
+	assert.equal((await call("GET", "/api/me", fresh.body.token)).status, 401);
+});
+
+test("two people share playback, queue and chat", async () => {
+	const ta = await guest("A");
+	const id = await newRoom(ta, { title: "Movie night" });
+	const a = new Client(ta, id);
+	const w = await a.take("welcome");
+	assert.equal(w.room.title, "Movie night");
+	const b = new Client(await guest("B"), id);
+	await b.take("welcome");
+	a.send({ t: "add", items: [yt, { ...yt, title: "Second" }] });
+	const r = await b.take("room", m => m.room.current !== null);
+	assert.equal(r.room.current?.title, "Song");
+	assert.equal(r.room.queue.length, 1);
+	b.send({ t: "seek", pos: 50 });
+	assert.equal((await a.take("room", m => m.room.play.pos === 50)).room.play.playing, true);
+	b.send({ t: "skip" });
+	assert.equal((await b.take("error")).code, "forbidden");
+	b.send({ t: "chat", text: "hello" });
+	assert.equal((await a.take("chat", m => m.line.uid !== undefined)).line.text, "hello");
+	b.send({ t: "role", uid: w.uid, role: 0 });
+	assert.equal((await b.take("error")).code, "forbidden");
+	const bId = (await a.take("members", m => m.members.length === 2)).members.find(m => m.name === "B");
+	a.send({ t: "kick", cid: bId!.cid });
+	assert.equal((await b.take("error")).code, "kicked");
+	a.ws.close();
+});
+
+test("password rooms and hidden details", async () => {
+	const t = await guest("Owner");
+	const id = await newRoom(t, { visibility: "public", password: "open", title: "Secret" });
+	const own = new Client(t, id);
+	const w = await own.take("welcome");
+	assert.equal(w.room.locked, true);
+	assert.ok(!JSON.stringify(w).includes('"pass"') && !JSON.stringify(w).includes('"owner"'));
+	own.send({ t: "add", items: [yt] });
+	await own.take("room", m => m.room.current !== null);
+	const listed = (await call("GET", "/api/rooms")).body.find((r: any) => r.id === id);
+	assert.equal(listed.playing, null);
+	const g = await guest("G");
+	assert.equal((await new Client(g, id).take("error")).code, "password");
+	assert.equal((await new Client(g, id, "bad").take("error")).message, "Wrong password.");
+	await new Client(g, id, "open").take("welcome");
+	own.ws.close();
+});
+
+test("call: the newcomer learns who is in and with which camera state", async () => {
+	const ta = await guest("A");
+	const id = await newRoom(ta);
+	const a = new Client(ta, id);
+	const wa = await a.take("welcome");
+	a.send({ t: "callJoin", state: { mic: true, cam: true, screen: false } });
+	assert.deepEqual((await a.take("callPeers")).peers, []);
+	const b = new Client(await guest("B"), id);
+	const wb = await b.take("welcome");
+	assert.equal(wb.members.find(m => m.cid === wa.cid)?.call?.cam, true);
+	b.send({ t: "signal", to: wa.cid, data: "too early" });
+	b.send({ t: "callJoin", state: { mic: true, cam: false, screen: false } });
+	assert.deepEqual((await b.take("callPeers")).peers, [wa.cid]);
+	b.send({ t: "signal", to: wa.cid, data: { sdp: 1 } });
+	const s = await a.take("signal");
+	assert.deepEqual([s.from, s.data], [wb.cid, { sdp: 1 }]);
+	b.ws.close();
+	await a.take("members", m => m.members.length === 1);
+	a.ws.close();
+});
+
+test("turn login matches what coturn computes", async () => {
+	const { body } = await call("GET", "/api/ice", await guest("T"));
+	const turn = body.iceServers.at(-1);
+	assert.equal(turn.credential, crypto.createHmac("sha1", "s3cret").update(turn.username).digest("base64"));
+	assert.ok(Number(turn.username.split(":")[0]) > Date.now() / 1000);
+});
+
+test("uploads: resume, wrong type, ownership, range requests", async () => {
+	const t = await guest("U");
+	const other = await guest("V");
+	const data = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom"), crypto.randomBytes(1000)]);
+	const { id } = (await call("POST", "/api/uploads", t, { name: "clip.mp4", size: data.length })).body;
+	const bin = "application/octet-stream";
+	assert.equal((await call("PUT", `/api/uploads/${id}?offset=0`, t, data.subarray(0, 400), bin)).body.offset, 400);
+	assert.equal((await call("PUT", `/api/uploads/${id}?offset=0`, t, data.subarray(0, 400), bin)).status, 409);
+	assert.equal((await call("GET", `/api/uploads/${id}`, other)).status, 404);
+	assert.equal((await fetch(`${base}/media/${id}.part`)).status, 404);
+	assert.equal((await call("GET", `/api/uploads/${id}`, t)).body.offset, 400);
+	const done = await call("PUT", `/api/uploads/${id}?offset=400`, t, data.subarray(400), bin);
+	assert.ok(done.body.upload.url.endsWith(`/media/${id}.mp4`));
+	const part = await fetch(`${base}/media/${id}.mp4`, { headers: { range: "bytes=4-7" } });
+	assert.equal(part.status, 206);
+	assert.equal(await part.text(), "ftyp");
+	assert.equal((await call("DELETE", `/api/uploads/${id}`, other)).status, 404);
+	assert.equal((await call("DELETE", `/api/uploads/${id}`, t)).status, 200);
+	const bad = (await call("POST", "/api/uploads", t, { name: "x.mp4", size: 200 })).body.id;
+	assert.equal((await call("PUT", `/api/uploads/${bad}?offset=0`, t, Buffer.alloc(200, "<script>"), bin)).status, 400);
+	assert.equal((await call("POST", "/api/uploads", t, { name: "x.html", size: 200 })).status, 400);
+});
+
+test("no token, no access; internal details stay inside", async () => {
+	assert.equal((await call("GET", "/api/uploads")).status, 401);
+	assert.equal((await call("POST", "/api/rooms", await guest("x"), { permanent: true })).status, 401);
+	assert.equal((await call("GET", "/metrics")).status, 404);
+	assert.equal((await fetch(`${base}/media/..%2fwatch.db`)).status >= 400, true);
+	assert.equal((await new Client("bad", "nope").take("error")).code, "auth");
+});

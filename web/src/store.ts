@@ -1,0 +1,149 @@
+import { computed, signal } from "@preact/signals";
+import {
+	type Action, type CallState, type ChatLine, type ClientMsg, type ErrorCode, type Member, type RoomState,
+	type ServerMsg, FATAL_ERRORS,
+} from "../../shared/protocol.ts";
+import { ensureSession, token } from "./api.ts";
+import { toast } from "./ui.tsx";
+
+export const room = signal<RoomState | null>(null);
+export const members = signal<Member[]>([]);
+export const chat = signal<ChatLine[]>([]);
+export const cid = signal("");
+export const uid = signal("");
+export const online = signal(false);
+export const closed = signal<{ code: ErrorCode; message: string } | null>(null);
+export const floats = signal<{ id: number; emoji: string; name: string; x: number }[]>([]);
+
+export const self = computed(() => members.value.find(m => m.cid === cid.value));
+export const can = (a: Action) => !!room.value && (self.value?.role ?? 0) >= room.value.perms[a];
+/** Exactly one client acts for the whole room, for example to skip a sponsor. */
+export const isLeader = () =>
+	members.value.find(m => m.role >= (room.value?.perms.playback ?? 9))?.cid === cid.value;
+
+let offset = 0;
+let bestTrip = Number.POSITIVE_INFINITY;
+export const serverNow = () => Date.now() + offset;
+
+type CallEvent = Extract<ServerMsg, { t: "callPeers" | "signal" }> | { t: "reset" };
+/** Set by the call module. */
+export const callHook: { on: ((e: CallEvent) => void) | null } = { on: null };
+
+let ws: WebSocket | null = null;
+let target: { id: string; password?: string } | null = null;
+let retry: ReturnType<typeof setTimeout> | undefined;
+let tries = 0;
+let floatId = 0;
+
+export function send(m: ClientMsg): void {
+	if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
+}
+export const sendCallState = (state: CallState) => send({ t: "callState", state });
+
+export function enter(id: string, password?: string): void {
+	leave();
+	target = { id, password };
+	open();
+}
+
+export function leave(): void {
+	target = null;
+	clearTimeout(retry);
+	ws?.close();
+	ws = null;
+	tries = 0;
+	room.value = null;
+	members.value = [];
+	chat.value = [];
+	closed.value = null;
+	online.value = false;
+}
+
+function open(): void {
+	if (!target) return;
+	const t = target;
+	const sock = new WebSocket(`${location.origin.replace(/^http/, "ws")}/ws`);
+	ws = sock;
+	let pinger: ReturnType<typeof setInterval>;
+	const ping = () => send({ t: "ping", c: Date.now() });
+	sock.onopen = () => {
+		sock.send(JSON.stringify({ t: "hello", token: token(), room: t.id, password: t.password } satisfies ClientMsg));
+		bestTrip = Number.POSITIVE_INFINITY;
+	};
+	sock.onmessage = e => {
+		if (sock !== ws) return;
+		const m = JSON.parse(e.data) as ServerMsg;
+		if (m.t === "welcome") {
+			tries = 0;
+			offset = m.now - Date.now();
+			for (let i = 0; i < 4; i++) setTimeout(ping, i * 250);
+			pinger = setInterval(ping, 20_000);
+		}
+		receive(m);
+	};
+	sock.onclose = () => {
+		clearInterval(pinger);
+		if (sock !== ws) return;
+		online.value = false;
+		if (closed.value) return;
+		retry = setTimeout(open, Math.min(1000 * 2 ** tries++, 15_000) * (0.7 + Math.random() * 0.6));
+	};
+}
+addEventListener("online", () => {
+	if (target && !online.value && !closed.value) {
+		clearTimeout(retry);
+		ws?.close();
+		open();
+	}
+});
+
+function receive(m: ServerMsg): void {
+	switch (m.t) {
+		case "welcome":
+			cid.value = m.cid;
+			uid.value = m.uid;
+			members.value = m.members;
+			chat.value = m.chat;
+			room.value = m.room;
+			online.value = true;
+			callHook.on?.({ t: "reset" });
+			break;
+		case "pong": {
+			// The quickest round trip gives the most accurate clock.
+			const trip = Date.now() - m.c;
+			if (trip <= bestTrip) {
+				bestTrip = trip;
+				offset = m.now + trip / 2 - Date.now();
+			}
+			bestTrip += 5;
+			break;
+		}
+		case "room":
+			room.value = m.room;
+			break;
+		case "members":
+			members.value = m.members;
+			break;
+		case "chat":
+			chat.value = [...chat.value.slice(-199), m.line];
+			break;
+		case "react": {
+			const f = { id: ++floatId, emoji: m.emoji, name: m.name, x: 5 + Math.random() * 85 };
+			floats.value = [...floats.value.slice(-30), f];
+			setTimeout(() => (floats.value = floats.value.filter(x => x.id !== f.id)), 3000);
+			break;
+		}
+		case "callPeers":
+		case "signal":
+			callHook.on?.(m);
+			break;
+		case "error":
+			if (m.code === "auth" && target) {
+				// Expired guest: get a new identity and come back.
+				const { id, password } = target;
+				closed.value = m;
+				ensureSession().then(() => enter(id, password), () => {});
+			} else if (FATAL_ERRORS.includes(m.code)) closed.value = m;
+			else toast(m.message, true);
+	}
+}

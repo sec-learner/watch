@@ -1,0 +1,174 @@
+package com.equzex.watch.net
+
+import android.content.ContentResolver
+import android.content.SharedPreferences
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.core.content.edit
+import com.equzex.watch.BuildConfig
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.min
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+
+class ApiError(val status: Int, message: String) : Exception(message)
+
+class Api(private val prefs: SharedPreferences) {
+	val http: OkHttpClient = OkHttpClient.Builder()
+		.pingInterval(25, TimeUnit.SECONDS)
+		.readTimeout(60, TimeUnit.SECONDS)
+		.writeTimeout(120, TimeUnit.SECONDS)
+		.build()
+
+	var server: String
+		get() = prefs.getString("server", null) ?: BuildConfig.SERVER_URL
+		set(v) = prefs.edit {
+			// An identity belongs to one server only.
+			remove("token")
+			if (v == BuildConfig.SERVER_URL) remove("server") else putString("server", v)
+		}
+	val token: String get() = prefs.getString("token", null) ?: ""
+
+	suspend fun raw(method: String, path: String, body: RequestBody? = null, base: String = server): String =
+		withContext(Dispatchers.IO) {
+			val req = Request.Builder().url(base + path).method(method, body).header("authorization", "Bearer $token").build()
+			val (code, text) = try {
+				http.newCall(req).execute().use { it.code to it.body.string() }
+			} catch (_: IOException) {
+				throw ApiError(0, "Could not reach the server. Check your connection.")
+			}
+			if (code !in 200..299) {
+				val msg = runCatching { AppJson.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+				throw ApiError(code, msg ?: "Something went wrong.")
+			}
+			text
+		}
+
+	private suspend inline fun <reified T> call(method: String, path: String, body: JsonObject? = null, base: String = server): T {
+		val b = body?.toString()?.toRequestBody(JSON) ?: if (method == "POST") "{}".toRequestBody(JSON) else null
+		val text = raw(method, path, b, base)
+		return try {
+			AppJson.decodeFromString<T>(text)
+		} catch (_: IllegalArgumentException) {
+			throw ApiError(500, "This address does not answer like an equzex watch server.")
+		}
+	}
+	private fun obj(f: JsonObjectBuilder.() -> Unit) = buildJsonObject(f)
+	private fun q(path: String, name: String, value: String) =
+		(server + path).toHttpUrl().newBuilder().addQueryParameter(name, value).build().let { "${it.encodedPath}?${it.encodedQuery}" }
+
+	/** Makes sure we have a working identity. Visitors get a guest one automatically. */
+	suspend fun ensureSession(): Me {
+		if (token.isNotEmpty()) try {
+			return me()
+		} catch (e: ApiError) {
+			if (e.status != 401) throw e
+		}
+		return signIn("/api/session", obj {})
+	}
+	private suspend fun signIn(path: String, body: JsonObject): Me {
+		val t = call<JsonObject>("POST", path, body)["token"]?.jsonPrimitive?.contentOrNull
+			?: throw ApiError(500, "This address does not answer like an equzex watch server.")
+		prefs.edit { putString("token", t) }
+		return me()
+	}
+	suspend fun me(): Me = call("GET", "/api/me")
+	suspend fun login(login: String, password: String) = signIn("/api/auth/login", obj { put("login", login); put("password", password) })
+	suspend fun register(name: String, email: String, password: String) =
+		signIn("/api/auth/register", obj { put("name", name); put("email", email); put("password", password) })
+	suspend fun changePassword(current: String, password: String) =
+		signIn("/api/auth/password", obj { put("current", current); put("password", password) })
+	suspend fun forgot(email: String): JsonObject = call("POST", "/api/auth/forgot", obj { put("email", email) })
+	suspend fun logout(): Me {
+		runCatching { call<JsonObject>("POST", "/api/auth/logout") }
+		prefs.edit { remove("token") }
+		return ensureSession()
+	}
+	suspend fun rename(name: String): Me = call("PATCH", "/api/me", obj { put("name", name) })
+	suspend fun info(): ServerInfo = call("GET", "/api/info")
+	suspend fun rooms(): List<RoomSummary> = call("GET", "/api/rooms")
+	suspend fun myRooms(): List<RoomSummary> = call("GET", "/api/rooms/mine")
+	suspend fun createRoom(f: JsonObjectBuilder.() -> Unit): String =
+		call<JsonObject>("POST", "/api/rooms", obj(f))["id"]!!.jsonPrimitive.content
+	suspend fun deleteRoom(id: String): JsonObject = call("DELETE", "/api/rooms/$id")
+	suspend fun resolve(url: String): List<Media> = call("GET", q("/api/resolve", "url", url))
+	suspend fun search(text: String): List<Media> = call("GET", q("/api/search", "q", text))
+	suspend fun segments(id: String): List<List<Double>> = call("GET", "/api/segments/$id")
+	suspend fun ice(): IceConfig = call("GET", "/api/ice")
+	suspend fun uploads(): List<Upload> = call("GET", "/api/uploads")
+	suspend fun deleteUpload(id: String): JsonObject = call("DELETE", "/api/uploads/$id")
+	suspend fun subtitles(text: String): String =
+		AppJson.parseToJsonElement(raw("POST", "/api/uploads/subtitles", text.toRequestBody("text/plain; charset=utf-8".toMediaType())))
+			.jsonObject["url"]!!.jsonPrimitive.content
+
+	/** Sends a file in chunks. After a dropped connection it asks how much arrived and continues. */
+	suspend fun upload(cr: ContentResolver, uri: Uri, info: ServerInfo, progress: (Float) -> Unit): Upload = withContext(Dispatchers.IO) {
+		val (name, size) = cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
+			if (it.moveToFirst()) it.getString(0) to it.getLong(1) else null
+		} ?: throw ApiError(0, "That file could not be opened.")
+		val base = info.uploadBase.ifEmpty { server }
+		val id = call<JsonObject>("POST", "/api/uploads", obj { put("name", name); put("size", size) }, base)["id"]!!.jsonPrimitive.content
+		try {
+			val input = cr.openInputStream(uri) ?: throw ApiError(0, "That file could not be opened.")
+			input.use {
+				val buf = ByteArray(info.chunk)
+				var start = 0L
+				while (true) {
+					var len = 0
+					while (len < buf.size) {
+						val n = it.read(buf, len, buf.size - len)
+						if (n < 0) break
+						len += n
+					}
+					if (len == 0) throw ApiError(0, "The file changed while it was being uploaded.")
+					var sent = 0
+					var failures = 0
+					while (sent < len) {
+						try {
+							val r = AppJson.parseToJsonElement(
+								raw("PUT", "/api/uploads/$id?offset=${start + sent}", buf.toRequestBody(BINARY, sent, len - sent), base),
+							).jsonObject
+							sent = (r["offset"]!!.jsonPrimitive.long - start).toInt()
+							failures = 0
+							progress((start + sent).toFloat() / size)
+							r["upload"]?.let { u -> return@withContext AppJson.decodeFromJsonElement(Upload.serializer(), u) }
+						} catch (e: ApiError) {
+							if ((e.status != 0 && e.status != 409 && e.status < 500) || ++failures > 8) throw e
+							delay(min(1000L shl failures, 15_000L))
+							runCatching { call<JsonObject>("GET", "/api/uploads/$id", null, base)["offset"]!!.jsonPrimitive.long }
+								.onSuccess { o -> sent = (o - start).toInt().coerceIn(0, len) }
+						}
+					}
+					start += len
+				}
+			}
+			@Suppress("UNREACHABLE_CODE") error("unreachable")
+		} catch (e: CancellationException) {
+			withContext(NonCancellable) { runCatching { raw("DELETE", "/api/uploads/$id", null, base) } }
+			throw e
+		}
+	}
+
+	private companion object {
+		val JSON = "application/json".toMediaType()
+		val BINARY = "application/octet-stream".toMediaType()
+	}
+}

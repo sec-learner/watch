@@ -1,0 +1,211 @@
+// The contract between the server, the web app and the Android app.
+// The Kotlin copy lives in android/app/src/main/java/com/equzex/watch/net/Protocol.kt.
+
+export type Role = 0 | 1 | 2 | 3 | 4;
+export const ROLE_NAMES = ["Guest", "Member", "Trusted", "Moderator", "Owner"] as const;
+
+/** Every action a room can restrict, with the lowest role allowed to do it by default. */
+export const DEFAULT_PERMS = {
+	playback: 0,
+	skip: 2,
+	add: 0,
+	remove: 0,
+	order: 0,
+	chat: 0,
+	call: 0,
+	kick: 3,
+	settings: 3,
+} as const;
+export type Action = keyof typeof DEFAULT_PERMS;
+export type Perms = Record<Action, number>;
+
+export type MediaKind = "youtube" | "vimeo" | "file" | "hls" | "dash";
+
+export interface Media {
+	kind: MediaKind;
+	/** Video id for youtube/vimeo, https URL for everything else. */
+	ref: string;
+	title: string;
+	thumb?: string;
+	/** Seconds. Missing when unknown or live. */
+	duration?: number;
+	/** WebVTT subtitles URL. */
+	subs?: string;
+}
+
+export interface QueueItem extends Media {
+	id: string;
+	by: string;
+	votes: string[];
+}
+
+export type QueueMode = "queue" | "vote" | "loop" | "repeat";
+export type Visibility = "public" | "unlisted";
+
+export interface Playback {
+	playing: boolean;
+	/** Position in seconds at server time `at` (ms). */
+	pos: number;
+	at: number;
+	rate: number;
+}
+
+export interface RoomState {
+	id: string;
+	title: string;
+	visibility: Visibility;
+	locked: boolean;
+	permanent: boolean;
+	mode: QueueMode;
+	autoSkip: boolean;
+	perms: Perms;
+	current: QueueItem | null;
+	play: Playback;
+	queue: QueueItem[];
+	skipVotes: string[];
+	skipNeeded: number;
+}
+
+export interface CallState {
+	mic: boolean;
+	cam: boolean;
+	screen: boolean;
+}
+
+export type MemberStatus = "ok" | "buffering" | "away";
+
+export interface Member {
+	/** Connection id: unique per open tab or app. */
+	cid: string;
+	/** Identity: the same for every device of one account. */
+	uid: string;
+	name: string;
+	role: Role;
+	status: MemberStatus;
+	call: CallState | null;
+}
+
+export interface ChatLine {
+	id: string;
+	at: number;
+	/** Missing for system lines. */
+	uid?: string;
+	name?: string;
+	text: string;
+}
+
+export interface SettingsPatch {
+	title?: string;
+	visibility?: Visibility;
+	mode?: QueueMode;
+	autoSkip?: boolean;
+	perms?: Partial<Perms>;
+	/** Empty string removes the password. */
+	password?: string;
+}
+
+export type ClientMsg =
+	| { t: "hello"; token: string; room: string; password?: string }
+	| { t: "ping"; c: number }
+	| { t: "play" }
+	| { t: "pause" }
+	| { t: "seek"; pos: number }
+	| { t: "rate"; rate: number }
+	| { t: "add"; items: Media[]; next?: boolean }
+	| { t: "remove"; id: string }
+	| { t: "move"; id: string; to: number }
+	| { t: "vote"; id: string }
+	| { t: "playNow"; id: string }
+	| { t: "shuffle" }
+	| { t: "clear" }
+	| { t: "skip" }
+	| { t: "voteSkip" }
+	| { t: "ended"; id: string }
+	| { t: "duration"; id: string; seconds: number }
+	| { t: "subs"; url: string }
+	| { t: "chat"; text: string }
+	| { t: "react"; emoji: string }
+	| { t: "status"; status: MemberStatus }
+	| { t: "settings"; patch: SettingsPatch }
+	| { t: "role"; uid: string; role: Role }
+	| { t: "kick"; cid: string }
+	| { t: "callJoin"; state: CallState }
+	| { t: "callState"; state: CallState }
+	| { t: "callLeave" }
+	| { t: "signal"; to: string; data: unknown };
+
+export type ServerMsg =
+	| {
+			t: "welcome";
+			cid: string;
+			uid: string;
+			now: number;
+			room: RoomState;
+			members: Member[];
+			chat: ChatLine[];
+	  }
+	| { t: "pong"; c: number; now: number }
+	| { t: "room"; room: RoomState }
+	| { t: "members"; members: Member[] }
+	| { t: "chat"; line: ChatLine }
+	| { t: "react"; emoji: string; name: string }
+	/** Sent to someone who just joined the call: the people they must send an offer to. */
+	| { t: "callPeers"; peers: string[] }
+	| { t: "signal"; from: string; data: unknown }
+	| { t: "error"; code: ErrorCode; message: string };
+
+export type ErrorCode =
+	| "auth"
+	| "no_room"
+	| "password"
+	| "kicked"
+	| "forbidden"
+	| "invalid"
+	| "rate"
+	| "full";
+
+/** Errors after which the client must not reconnect on its own. */
+export const FATAL_ERRORS: ErrorCode[] = ["auth", "no_room", "password", "kicked", "full"];
+
+export const REACTIONS = ["😂", "❤️", "😮", "😢", "🔥", "👏"];
+export const MAX_QUEUE = 200;
+export const MAX_CALL = 6;
+
+export interface Me {
+	uid: string;
+	name: string;
+	account: boolean;
+	email?: string;
+}
+
+export interface RoomSummary {
+	id: string;
+	title: string;
+	locked: boolean;
+	permanent: boolean;
+	users: number;
+	playing: string | null;
+	thumb?: string;
+}
+
+export interface Upload {
+	id: string;
+	name: string;
+	size: number;
+	url: string;
+	created: number;
+	expires: number | null;
+}
+
+export interface ServerInfo {
+	search: boolean;
+	mail: boolean;
+	uploadBase: string;
+	maxUpload: number;
+	chunk: number;
+}
+
+/** Where playback is right now, in seconds. */
+export function positionAt(p: Playback, now: number): number {
+	return p.playing ? Math.max(0, p.pos + ((now - p.at) / 1000) * p.rate) : p.pos;
+}

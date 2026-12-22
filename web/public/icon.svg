@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+  <rect width="120" height="120" rx="26" fill="#0D0F14"/>
+  <defs>
+    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7C5CFF"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+  </defs>
+  <circle cx="60" cy="60" r="44" fill="none" stroke="url(#ringGrad)" stroke-width="7" stroke-linecap="round" stroke-dasharray="230 46" transform="rotate(-90 60 60)"/>
+  <circle cx="60" cy="16" r="6" fill="#22D3EE"/>
+  <polygon points="46,36 46,84 88,60" fill="#F5F6FA"/>
+</svg>

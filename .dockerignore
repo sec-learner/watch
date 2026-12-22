@@ -1,0 +1,10 @@
+**
+!package.json
+!package-lock.json
+!tsconfig.json
+!shared
+!server/src
+!web
+!LICENSE
+web/dist
+web/node_modules
