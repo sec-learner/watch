@@ -48,6 +48,8 @@ export interface Playback {
 	pos: number;
 	at: number;
 	rate: number;
+	/** Stopped because the video is still being converted. The server continues by itself. */
+	wait?: boolean;
 }
 
 export interface RoomState {
@@ -197,7 +199,7 @@ export interface Upload {
 	expires: number | null;
 }
 
-/** `converting` is how far another format is on its way to MP4 (0 to 1). `upload` is there once it can be played. */
+/** `converting` (0 to 1) is how close another format is to being watchable. `upload` is there once it can be played. */
 export interface UploadState {
 	offset: number;
 	converting?: number;

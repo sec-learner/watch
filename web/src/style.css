@@ -175,3 +175,16 @@ progress { width: 70px; accent-color: var(--violet); }
 	.hero form input { flex: 1; width: auto; }
 }
 @media (prefers-reduced-motion: reduce) { .floats span { animation-duration: .01s; animation-delay: 2.9s; } }
+
+/* Over the picture, while the room waits for a conversion. */
+.notice {
+	position: absolute;
+	inset: auto 0 12px;
+	width: fit-content;
+	max-width: 90%;
+	margin: 0 auto;
+	padding: 6px 12px;
+	border-radius: 8px;
+	background: rgb(0 0 0 / 75%);
+	color: #fff;
+}

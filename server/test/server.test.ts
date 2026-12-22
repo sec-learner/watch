@@ -175,7 +175,7 @@ test("uploads: resume, wrong type, ownership, range requests", async () => {
 
 const ff = (args: string[]) => execFileSync("ffmpeg", ["-v", "error", "-y", ...args]);
 
-test("other video formats become an MP4", { skip: noFfmpeg, timeout: 120_000 }, async () => {
+test("other video formats become a stream", { skip: noFfmpeg, timeout: 120_000 }, async () => {
 	const t = await guest("F");
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "watch-formats-"));
 	const src = path.join(dir, "src.mkv");
@@ -203,12 +203,15 @@ test("other video formats become an MP4", { skip: noFfmpeg, timeout: 120_000 }, 
 			r = await call("GET", `/api/uploads/${id}`, t);
 			assert.equal(r.status, 200, `${name}: ${r.body?.error}`);
 		}
-		assert.ok(r.body.upload.url.endsWith(`/media/${id}.mp4`), name);
+		assert.ok(r.body.upload.url.endsWith(`/media/${id}.m3u8`), name);
+		const list = await fetch(`${base}/media/${id}.m3u8`);
+		assert.equal(list.headers.get("cache-control"), "no-store");
+		assert.match(await list.text(), /#EXT-X-ENDLIST/, name);
 		const out = path.join(dir, `${name}.out.mp4`);
-		fs.writeFileSync(out, Buffer.from(await (await fetch(`${base}/media/${id}.mp4`)).arrayBuffer()));
+		fs.writeFileSync(out, Buffer.from(await (await fetch(`${base}/media/${id}.m4s`)).arrayBuffer()));
 		const info = execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_name:format=duration", "-of", "default=nw=1:nk=1", out]).toString().trim().split("\n");
 		assert.equal(info[0], "h264", name);
-		assert.ok(["aac", "mp3"].includes(info[1]), `${name}: ${info[1]}`);
+		assert.equal(info[1], "aac", name);
 		assert.ok(Math.abs(Number(info[2]) - 3) < 0.6, `${name}: ${info[2]} s`);
 	}
 	assert.deepEqual(fs.readdirSync(path.join(process.env.DATA_DIR!, "media")).filter(f => /\.(part|mkv|avi|wmv)$/.test(f)), []);

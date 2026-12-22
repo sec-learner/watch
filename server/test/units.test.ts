@@ -1,3 +1,4 @@
+import { enough } from "../src/convert.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -139,4 +140,49 @@ test("rate limiter refills", () => {
 	assert.equal(allow("k", 1, 60, 0), true);
 	assert.equal(allow("k", 1, 60, 10), false);
 	assert.equal(allow("k", 1, 60, 1100), true);
+});
+
+test("a room stays behind a running conversion and continues by itself", t => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1e12 });
+	const run = (ms: number) => {
+		for (let i = 0; i < ms; i += 100) t.mock.timers.tick(100);
+	};
+	let c: { ready: number; length: number; speed: number } | null = { ready: 40, length: 600, speed: 5 };
+	const r = new Room(blankRoom("room", "a", "Room", "unlisted", false), () => {}, () => c);
+	r.setPresent(["a"]);
+	r.add([vid(1, 600)], "a", false);
+	const id = r.s.current!.id;
+	assert.equal(r.s.play.playing, true);
+	run(20_000);
+	assert.equal(r.s.play.playing, true);
+	run(8_000);
+	assert.deepEqual([r.s.play.playing, r.s.play.wait, Math.round(r.s.play.pos)], [false, true, 25]);
+	r.play();
+	assert.equal(r.s.play.playing, false, "nobody can start it early");
+	c = { ready: 50, length: 600, speed: 5 };
+	run(5_000);
+	assert.equal(r.s.play.wait, true, "a little more is not enough");
+	c = { ready: 60, length: 600, speed: 5 };
+	run(2_000);
+	assert.deepEqual([r.s.play.playing, r.s.play.wait], [true, undefined]);
+	assert.equal(r.seek(300), 45);
+	assert.equal(Math.round(r.s.play.pos), 45);
+	run(1_000);
+	assert.equal(r.s.play.wait, true);
+	r.pause();
+	assert.deepEqual([r.s.play.playing, r.s.play.wait], [false, undefined]);
+	r.play();
+	c = null;
+	run(2_000);
+	assert.equal(r.s.play.playing, true);
+	assert.equal(r.seek(590), undefined);
+	run(11_000);
+	assert.notEqual(r.s.current?.id, id, "and it ends normally");
+});
+
+test("slow conversions need a longer head start", () => {
+	assert.equal(enough({ ready: 29, length: 7200, speed: 10 }, 0), false);
+	assert.equal(enough({ ready: 31, length: 7200, speed: 10 }, 0), true);
+	assert.equal(enough({ ready: 1000, length: 7200, speed: 0.5 }, 0), false);
+	assert.equal(enough({ ready: 4400, length: 7200, speed: 0.5 }, 0), true);
 });

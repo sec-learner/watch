@@ -8,9 +8,10 @@ import type { Readable } from "node:stream";
 import type { Upload, UploadState } from "../../shared/protocol.ts";
 import { cleanText, type Session } from "./auth.ts";
 import { config } from "./config.ts";
-import { CONVERTED, canConvert, needsConversion, toMp4 } from "./convert.ts";
+import { CONVERTED, canConvert, enough, headStart, needsConversion, type Progress, toStream } from "./convert.ts";
 import { db } from "./db.ts";
 import { HttpError } from "./errors.ts";
+import { isOwnMedia } from "./media.ts";
 
 interface Row {
 	id: string;
@@ -29,7 +30,7 @@ const q = {
 	add: db.prepare("INSERT INTO uploads (id, uid, name, ext, size, created, expires) VALUES (?, ?, ?, ?, ?, ?, ?)"),
 	done: db.prepare("UPDATE uploads SET done = 1, expires = ? WHERE id = ?"),
 	convert: db.prepare("UPDATE uploads SET done = 2 WHERE id = ?"),
-	converted: db.prepare("UPDATE uploads SET done = 1, ext = 'mp4', name = ?, size = ?, expires = ? WHERE id = ?"),
+	converted: db.prepare("UPDATE uploads SET done = 1, ext = 'm3u8', size = ?, expires = ? WHERE id = ?"),
 	waiting: db.prepare("SELECT * FROM uploads WHERE done = 2 ORDER BY created"),
 	mine: db.prepare("SELECT * FROM uploads WHERE uid = ? AND done = 1 AND ext != 'vtt' ORDER BY created DESC"),
 	drop: db.prepare("DELETE FROM uploads WHERE id = ?"),
@@ -42,6 +43,8 @@ const HOUR = 3_600_000;
 
 const partPath = (r: Row) => path.join(config.mediaDir, `${r.id}.part`);
 const finalPath = (r: Row) => path.join(config.mediaDir, `${r.id}.${r.ext}`);
+/** A converted video is a playlist (.m3u8) next to the video itself (.m4s). */
+const streamPath = (r: Row) => path.join(config.mediaDir, r.id);
 const busy = new Set<string>();
 
 const toUpload = (r: Row): Upload => ({
@@ -93,12 +96,27 @@ export async function status(s: Session, id: string): Promise<UploadState> {
 
 async function state(r: Row): Promise<UploadState> {
 	if (r.done === 1) return { offset: r.size, upload: toUpload(r) };
-	if (r.done === 2) return { offset: r.size, converting: progress.get(r.id) ?? 0 };
+	if (r.done === 2) {
+		const p = progress.get(r.id);
+		return {
+			offset: r.size,
+			converting: p ? Math.min(0.99, p.ready / headStart(p, 0)) : 0,
+			// Enough is ready to start watching. The rest follows.
+			...(p && enough(p, 0) ? { upload: toUpload({ ...r, ext: "m3u8" }) } : {}),
+		};
+	}
 	return { offset: (await fsp.stat(partPath(r))).size };
 }
 
-// ---- other formats to MP4, one file at a time ----
-const progress = new Map<string, number>();
+/** How far the conversion of one of our own videos is. Null when it is complete, or not ours. */
+export function converting(url: string): Progress | null {
+	const id = isOwnMedia(url) && /\/([0-9a-f]{24})\.m3u8$/.exec(url)?.[1];
+	if (!id || (q.get.get(id) as unknown as Row | undefined)?.done !== 2) return null;
+	return progress.get(id) ?? { ready: 0, length: 0, speed: 0 };
+}
+
+// ---- other formats, one file at a time ----
+const progress = new Map<string, Progress>();
 const cancelled = new Set<string>();
 let current: { id: string; process?: ChildProcess } | null = null;
 
@@ -109,18 +127,16 @@ async function convertWaiting(): Promise<void> {
 		if (!r) return;
 		current = { id: r.id };
 		const from = finalPath(r);
-		const temp = partPath(r);
+		const to = streamPath(r);
 		try {
-			await toMp4(from, r.ext, temp, p => progress.set(r.id, p), p => {
+			await toStream(from, r.ext, to, p => progress.set(r.id, p), p => {
 				if (current) current.process = p;
 				if (cancelled.has(r.id)) p.kill("SIGKILL");
 			});
 			if (cancelled.has(r.id)) throw new Error("cancelled");
-			const { size } = await fsp.stat(temp);
-			const target = finalPath({ ...r, ext: "mp4" });
-			await fsp.rename(temp, target);
-			q.converted.run(r.name.replace(/\.\w+$/, ".mp4"), size, keepUntil(r.uid), r.id);
-			if (from !== target) await fsp.rm(from, { force: true });
+			const { size } = await fsp.stat(`${to}.m4s`);
+			q.converted.run(size, keepUntil(r.uid), r.id);
+			await fsp.rm(from, { force: true });
 		} catch (e) {
 			if (!cancelled.has(r.id)) {
 				if (!(e instanceof HttpError)) console.error(e);
@@ -224,7 +240,8 @@ export async function subtitles(s: Session, text: string): Promise<{ url: string
 export const library = (s: Session): Upload[] => (q.mine.all(s.uid) as unknown as Row[]).map(toUpload);
 
 async function erase(r: Row): Promise<void> {
-	await Promise.all([fsp.rm(partPath(r), { force: true }), fsp.rm(finalPath(r), { force: true })]);
+	const files = [partPath(r), finalPath(r), `${streamPath(r)}.m3u8`, `${streamPath(r)}.m4s`];
+	await Promise.all(files.map(f => fsp.rm(f, { force: true })));
 	q.drop.run(r.id);
 }
 

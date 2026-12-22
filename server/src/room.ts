@@ -4,6 +4,7 @@ import {
 	type RoomState, type SettingsPatch, type Visibility, DEFAULT_PERMS, MAX_QUEUE, positionAt,
 } from "../../shared/protocol.ts";
 import { cleanText } from "./auth.ts";
+import { enough, type Progress } from "./convert.ts";
 import { HttpError } from "./errors.ts";
 
 /** What is written to the database. */
@@ -24,6 +25,8 @@ export interface Saved {
 }
 
 const MODES: QueueMode[] = ["queue", "vote", "loop", "repeat"];
+/** Players learn about new parts some seconds late, so rooms stay this far behind a running conversion. */
+const BEHIND = 15;
 const newId = () => crypto.randomBytes(6).toString("base64url");
 
 export function blankRoom(id: string, owner: string, title: string, visibility: Visibility, permanent: boolean): Saved {
@@ -49,12 +52,14 @@ export class Room {
 	present = new Set<string>();
 	private timer: NodeJS.Timeout | undefined;
 	private changed: () => void;
+	private converting: (ref: string) => Progress | null;
 
-	constructor(saved: Saved, changed: () => void) {
+	constructor(saved: Saved, changed: () => void, converting: (ref: string) => Progress | null = () => null) {
 		this.s = { ...saved, perms: { ...DEFAULT_PERMS, ...saved.perms } };
 		// Nobody is watching yet, so the clock must not run.
-		this.s.play = { ...saved.play, playing: false, at: Date.now() };
+		this.s.play = { ...saved.play, playing: false, wait: undefined, at: Date.now() };
 		this.changed = changed;
+		this.converting = converting;
 	}
 
 	state(): RoomState {
@@ -76,15 +81,34 @@ export class Room {
 	}
 
 	private touch(): void {
+		this.schedule();
+		this.changed();
+	}
+
+	private schedule(): void {
 		clearTimeout(this.timer);
 		const { current, play } = this.s;
-		if (current?.duration && play.playing) {
-			const left = ((current.duration - positionAt(play, Date.now())) / play.rate) * 1000;
+		if (!current || !(play.playing || play.wait)) return;
+		const c = this.converting(current.ref);
+		const pos = positionAt(play, Date.now());
+		const until = (end: number) => (Math.max(0, end - pos) / play.rate) * 1000;
+		if (play.wait) this.timer = setTimeout(() => this.follow(), 1000);
+		else if (c) this.timer = setTimeout(() => this.follow(), until(c.ready - BEHIND) + 200);
+		else if (current.duration)
 			// Half a second of grace lets slower players show the last frame.
-			this.timer = setTimeout(() => this.advance(false), Math.min(Math.max(0, left) + 500, 2 ** 31 - 1));
-			this.timer.unref();
-		}
-		this.changed();
+			this.timer = setTimeout(() => this.advance(false), Math.min(until(current.duration) + 500, 2 ** 31 - 1));
+		this.timer?.unref();
+	}
+
+	/** Stops everyone together when the conversion is too close, and starts again when it is far enough ahead. */
+	private follow(): void {
+		const { current, play } = this.s;
+		if (!current) return;
+		const c = this.converting(current.ref);
+		const pos = positionAt(play, Date.now());
+		if (play.playing && c && pos >= c.ready - BEHIND) this.setPlay({ playing: false, wait: true });
+		else if (play.wait && (!c || enough(c, pos))) this.setPlay({ playing: true, wait: undefined });
+		else this.schedule();
 	}
 
 	private setPlay(p: Partial<Playback>): void {
@@ -94,15 +118,19 @@ export class Room {
 	}
 
 	play(): void {
-		if (this.s.current && !this.s.play.playing) this.setPlay({ playing: true });
+		if (this.s.current && !this.s.play.playing && !this.s.play.wait) this.setPlay({ playing: true });
 	}
 	pause(): void {
-		if (this.s.play.playing) this.setPlay({ playing: false });
+		if (this.s.play.playing || this.s.play.wait) this.setPlay({ playing: false, wait: undefined });
 	}
-	seek(pos: number): void {
+	/** Returns the furthest position possible for now when `pos` has not been converted yet. */
+	seek(pos: number): number | undefined {
 		if (!this.s.current || !Number.isFinite(pos)) return;
 		this.endedVotes.clear();
-		this.setPlay({ pos: Math.min(Math.max(0, pos), this.s.current.duration ?? 1e7) });
+		const c = this.converting(this.s.current.ref);
+		const max = c ? Math.max(0, c.ready - BEHIND) : (this.s.current.duration ?? 1e7);
+		this.setPlay({ pos: Math.min(Math.max(0, pos), max) });
+		return c && pos > max ? max : undefined;
 	}
 	rate(rate: number): void {
 		if (rate >= 0.25 && rate <= 2) this.setPlay({ rate });
@@ -112,7 +140,7 @@ export class Room {
 		this.s.current = item && { ...item, votes: [] };
 		this.skipVotes.clear();
 		this.endedVotes.clear();
-		this.s.play = { ...this.s.play, playing: item !== null && this.present.size > 0, pos: 0, at: Date.now() };
+		this.s.play = { ...this.s.play, playing: item !== null && this.present.size > 0, wait: undefined, pos: 0, at: Date.now() };
 		this.touch();
 	}
 
@@ -191,14 +219,15 @@ export class Room {
 
 	/** Players report the end themselves when the length is unknown. Half the room must agree. */
 	ended(id: string, uid: string): void {
-		if (this.s.current?.id !== id || this.s.current.duration) return;
+		if (this.s.current?.id !== id || this.s.current.duration || this.converting(this.s.current.ref)) return;
 		this.endedVotes.add(uid);
 		if (this.endedVotes.size >= this.majority()) this.advance(false);
 	}
 
 	setDuration(id: string, seconds: number): void {
 		const c = this.s.current;
-		if (c?.id !== id || c.duration || !(seconds > 1 && seconds < 1_000_000)) return;
+		// While it is being converted a player only knows the part that is ready.
+		if (c?.id !== id || c.duration || this.converting(c.ref) || !(seconds > 1 && seconds < 1_000_000)) return;
 		c.duration = seconds;
 		this.touch();
 	}

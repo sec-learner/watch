@@ -46,9 +46,12 @@ async function html5(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Playe
 	v.addEventListener("error", failed);
 
 	let closeStream = () => {};
-	if (m.kind === "hls" && !v.canPlayType("application/vnd.apple.mpegurl")) {
-		const { default: Hls } = await import("hls.js");
-		const hls = new Hls();
+	// Only Apple's own HLS player is good. Chrome has one too, but hls.js handles growing streams better.
+	const hlsjs = m.kind === "hls" && !(/Apple/.test(navigator.vendor) && v.canPlayType("application/vnd.apple.mpegurl"));
+	const { default: Hls } = hlsjs ? await import("hls.js") : { default: null };
+	if (Hls?.isSupported()) {
+		// Without a start position a video that is still being converted would start at its newest part.
+		const hls = new Hls({ startPosition: m.duration ? 0 : -1 });
 		hls.on(Hls.Events.ERROR, (_e, d) => {
 			if (!d.fatal) return;
 			if (d.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
@@ -84,7 +87,8 @@ async function html5(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Playe
 			v.currentTime = s;
 		},
 		time: () => v.currentTime,
-		duration: () => v.duration || 0,
+		// While a video is being converted the player only knows the length of the finished part.
+		duration: () => (m.kind === "hls" && m.duration) || v.duration || 0,
 		rate: r => {
 			if (v.playbackRate !== r) v.playbackRate = r;
 		},

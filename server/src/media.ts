@@ -338,7 +338,8 @@ export function cleanMedia(m: any): Media | null {
 	if (!ref) return null;
 	const d = Number(m.duration);
 	return {
-		kind: m.kind,
+		// Converted uploads are streams, whatever the app calls them.
+		kind: isOwnMedia(ref) && ref.endsWith(".m3u8") ? "hls" : m.kind,
 		ref,
 		title: cleanText(m.title, 200) || "Untitled",
 		thumb: httpsUrl(m.thumb),

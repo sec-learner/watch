@@ -228,6 +228,8 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 		}
 		if (bare) return@Column
 
+		if (r.play.wait) Dim("This video is still being converted. It continues by itself in a moment.")
+		val on = r.play.playing || r.play.wait
 		val may = client.can("playback") && cur != null
 		val live = dur.isInfinite()
 		val tint = if (full) Color.White else MaterialTheme.colorScheme.onBackground
@@ -247,8 +249,8 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 			)
 			Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
 				val jump = { by: Int -> client.send("seek") { put("pos", r.play.positionAt(client.serverNow()) + by) } }
-				GlyphButton(if (r.play.playing) Glyph.Pause else Glyph.Play, if (r.play.playing) "Pause" else "Play", may) {
-					client.send(if (r.play.playing) "pause" else "play")
+				GlyphButton(if (on) Glyph.Pause else Glyph.Play, if (on) "Pause" else "Play", may) {
+					client.send(if (on) "pause" else "play")
 				}
 				GlyphButton(Glyph.Replay, "Back 10 seconds", may && !live) { jump(-10) }
 				GlyphButton(Glyph.Forward, "Forward 10 seconds", may && !live) { jump(10) }
@@ -342,7 +344,7 @@ private fun PlayerBox(m: AppModel, item: QueueItem, progress: (Double, Double) -
 				val want = s.play.positionAt(client.serverNow())
 				val total = if (live) d else s.current.duration ?: d
 				progress(if (live) player.time else if (total > 0) minOf(want, total) else want, total)
-				view.keepScreenOn = s.play.playing
+				view.keepScreenOn = s.play.playing || s.play.wait
 				if (player.ready) {
 					val step = sync.step(s.play, client.serverNow(), player.time, d, player.paused, now)
 					step.seekTo?.let(player::seek)

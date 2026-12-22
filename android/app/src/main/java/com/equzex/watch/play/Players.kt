@@ -74,6 +74,8 @@ private class NativePlayer(c: Context, private val item: QueueItem, ev: PlayerEv
 	override val time get() = exo.currentPosition / 1000.0
 	override val duration: Double
 		get() = when {
+			// While a video is being converted the player only knows the length of the finished part.
+			item.kind == "hls" && item.duration != null -> item.duration
 			exo.isCurrentMediaItemLive -> Double.POSITIVE_INFINITY
 			exo.duration == C.TIME_UNSET -> 0.0
 			else -> exo.duration / 1000.0
@@ -94,7 +96,13 @@ private class NativePlayer(c: Context, private val item: QueueItem, ev: PlayerEv
 	private fun load(at: Long) {
 		val b = MediaItem.Builder().setUri(item.ref)
 		when (item.kind) {
-			"hls" -> b.setMimeType(MimeTypes.APPLICATION_M3U8)
+			"hls" -> {
+				b.setMimeType(MimeTypes.APPLICATION_M3U8)
+				// The room sets the speed. The player must not hurry towards the newest part.
+				if (item.duration != null) b.setLiveConfiguration(
+					MediaItem.LiveConfiguration.Builder().setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f).build(),
+				)
+			}
 			"dash" -> b.setMimeType(MimeTypes.APPLICATION_MPD)
 		}
 		subs?.let {

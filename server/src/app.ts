@@ -254,6 +254,10 @@ export async function buildApp(): Promise<FastifyInstance> {
 		immutable: true,
 		maxAge: "30d",
 		allowedPath: p => !p.endsWith(".part"),
+		setHeaders: (reply, p) => {
+			// These two grow while a video is being converted, so an old copy must never be used.
+			if (/\.(m3u8|m4s)$/.test(p)) reply.header("cache-control", "no-store");
+		},
 	});
 
 	// ---- web app ----

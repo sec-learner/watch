@@ -233,7 +233,7 @@ function Stage() {
 	useEffect(() => player.current?.subtitles?.(cur?.subs), [cur?.subs]);
 
 	const mayPlay = can("playback") && !!cur;
-	const toggle = () => mayPlay && send({ t: room.value!.play.playing ? "pause" : "play" });
+	const toggle = () => mayPlay && send({ t: room.value!.play.playing || room.value!.play.wait ? "pause" : "play" });
 	const jump = (by: number) => mayPlay && send({ t: "seek", pos: positionAt(room.value!.play, st.serverNow()) + by });
 	const fullscreen = () => {
 		if (document.fullscreenElement) document.exitFullscreen();
@@ -281,6 +281,7 @@ function Stage() {
 						<button onClick={() => send({ t: can("skip") ? "skip" : "voteSkip" })}>{can("skip") ? "Skip it" : "Vote to skip"}</button>
 					</div>
 				)}
+				{r.play.wait && !problem.value && <p class="notice">This video is still being converted. It continues by itself in a moment.</p>}
 				{blocked.value && !problem.value && (
 					<div class="empty">
 						<button
@@ -322,7 +323,7 @@ function Stage() {
 					}}
 				/>
 				<div class="row">
-					<IconButton icon={r.play.playing ? "pause" : "play"} label={r.play.playing ? "Pause" : "Play"} disabled={!mayPlay} onClick={toggle} />
+					<IconButton icon={r.play.playing || r.play.wait ? "pause" : "play"} label={r.play.playing || r.play.wait ? "Pause" : "Play"} disabled={!mayPlay} onClick={toggle} />
 					<IconButton icon="replay" label="Back 10 seconds" disabled={!mayPlay || live} onClick={() => jump(-10)} />
 					<IconButton icon="forward" label="Forward 10 seconds" disabled={!mayPlay || live} onClick={() => jump(10)} />
 					{can("skip") ? (

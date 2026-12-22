@@ -46,7 +46,14 @@ data class QueueItem(
 ) : MediaLike
 
 @Serializable
-data class Playback(val playing: Boolean, val pos: Double, val at: Double, val rate: Double) {
+data class Playback(
+	val playing: Boolean,
+	val pos: Double,
+	val at: Double,
+	val rate: Double,
+	/** Stopped because the video is still being converted. The server continues by itself. */
+	val wait: Boolean = false,
+) {
 	/** Where playback is at server time [now] (ms), in seconds. */
 	fun positionAt(now: Double): Double = if (playing) maxOf(0.0, pos + (now - at) / 1000 * rate) else pos
 }

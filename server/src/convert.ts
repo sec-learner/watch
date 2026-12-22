@@ -5,7 +5,8 @@ import { promisify } from "node:util";
 import { HttpError } from "./errors.ts";
 
 // MKV, AVI, TS and so on are boxes around a video. Browsers refuse most boxes, so everything
-// becomes an MP4. Modern video is copied as it is, which is quick and keeps its quality.
+// becomes an HLS stream: one growing MP4 file with a playlist that lists the finished parts.
+// It can be watched while the rest is still being converted. Modern video is copied as it is, which is quick and keeps its quality.
 // Only old kinds of video (Xvid, WMV, MPEG-2) are encoded again, which takes long on a small server.
 
 const run = promisify(execFile);
@@ -21,7 +22,8 @@ export const CONVERTED = Object.keys(READERS);
 // The file comes from a visitor: read it as what it claims to be, and never let it open other addresses.
 const input = (ext: string) => ["-protocol_whitelist", "file", "-f", READERS[ext] ?? MAYBE[ext]];
 const COPY_VIDEO = ["h264", "hevc", "av1", "vp9"];
-const COPY_AUDIO = ["aac", "mp3"];
+const COPY_AUDIO = ["aac"];
+const PLAYS_AUDIO = [...COPY_AUDIO, "mp3", "opus", "flac"];
 const MAX_MS = 6 * 3_600_000;
 
 interface Stream {
@@ -58,11 +60,12 @@ export function plan(streams: Stream[]): string[] {
 		...(canCopy(video)
 			? ["-c:v", "copy"]
 			: ["-c:v", "libx264", "-preset", "superfast", "-crf", "23", "-pix_fmt", "yuv420p", "-threads:v", "1",
+				"-force_key_frames", "expr:gte(t,n_forced*6)",
 				"-vf", "yadif=deint=interlaced,scale=trunc(min(1280\\,iw)/2)*2:-2"]),
 		// Apple players only accept HEVC under this name.
 		...(video.codec_name === "hevc" ? ["-tag:v", "hvc1"] : []),
 		...(sound
-			? ["-map", `0:${sound.index}`, ...(COPY_AUDIO.includes(sound.codec_name ?? "") ? ["-c:a", "copy"] : ["-c:a", "aac", "-ac", "2", "-b:a", "160k"])]
+			? ["-map", `0:${sound.index}`, ...(COPY_AUDIO.includes(sound.codec_name ?? "") ? ["-c:a", "copy", "-bsf:a", "aac_adtstoasc"] : ["-c:a", "aac", "-ac", "2", "-b:a", "160k"])]
 			: []),
 	];
 }
@@ -81,13 +84,36 @@ export async function needsConversion(file: string, ext: string): Promise<boolea
 	if (!MAYBE[ext]) return false;
 	try {
 		const { video, sound } = pick((await probe(file, ext)).streams ?? []);
-		return !!video && (!canCopy(video) || (!!sound && ![...COPY_AUDIO, "opus", "flac"].includes(sound.codec_name ?? "")));
+		return !!video && (!canCopy(video) || (!!sound && !PLAYS_AUDIO.includes(sound.codec_name ?? "")));
 	} catch {
 		return false;
 	}
 }
 
-export async function toMp4(from: string, ext: string, to: string, progress: (part: number) => void, started: (p: ChildProcess) => void): Promise<void> {
+/** How far a running conversion is. All in seconds of video. */
+export interface Progress {
+	/** Can be watched up to here. */
+	ready: number;
+	/** 0 when the file does not say. */
+	length: number;
+	/** Seconds of video finished per second of work. */
+	speed: number;
+}
+
+/** Seconds that must be ready beyond `pos`, so that watching does not soon catch up with the conversion. */
+export const headStart = (p: Progress, pos: number): number =>
+	Math.max(30, (p.length ? p.length - pos : 0) * (1.1 - p.speed));
+
+export const enough = (p: Progress, pos: number): boolean => p.ready - pos >= headStart(p, pos);
+
+/** Seconds of video a playlist lists so far. */
+const listed = async (playlist: string): Promise<number> => {
+	const text = await fsp.readFile(playlist, "utf8").catch(() => "");
+	return [...text.matchAll(/#EXTINF:([\d.]+)/g)].reduce((n, m) => n + Number(m[1]), 0);
+};
+
+/** Writes `<to>.m3u8` and `<to>.m4s`. */
+export async function toStream(from: string, ext: string, to: string, progress: (p: Progress) => void, started: (p: ChildProcess) => void): Promise<void> {
 	const { size } = await fsp.stat(from);
 	const disk = await fsp.statfs(path.dirname(to));
 	if (disk.bavail * disk.bsize < size * 1.1 + 200 * 1024 ** 2) throw new HttpError(507, "The server is out of video storage.");
@@ -97,20 +123,23 @@ export async function toMp4(from: string, ext: string, to: string, progress: (pa
 	});
 	const streams = plan(info.streams ?? []);
 	const length = Number(info.format?.duration) || 0;
+	const begin = Date.now();
 
 	await new Promise<void>((resolve, reject) => {
 		const p = spawn(
 			"nice",
 			["-n", "15", "ffmpeg", "-nostdin", "-v", "error", "-y", "-progress", "pipe:1", "-fflags", "+genpts", ...input(ext), "-i", from, ...streams,
-				"-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", "-f", "mp4", to],
+				"-map_metadata", "-1", "-map_chapters", "-1", "-f", "hls", "-hls_time", "6", "-hls_list_size", "0",
+				"-hls_playlist_type", "event", "-hls_segment_type", "fmp4", "-hls_flags", "single_file", "-hls_segment_filename", `${to}.m4s`, `${to}.m3u8`],
 			{ stdio: ["ignore", "pipe", "pipe"], timeout: MAX_MS, killSignal: "SIGKILL" },
 		);
 		started(p);
 		let errors = "";
 		p.stderr.on("data", d => (errors = (errors + d).slice(-500)));
-		p.stdout.on("data", d => {
-			const at = [...String(d).matchAll(/out_time_us=(\d+)/g)].pop();
-			if (at && length) progress(Math.min(0.99, Number(at[1]) / 1e6 / length));
+		// ffmpeg reports twice a second.
+		p.stdout.on("data", async () => {
+			const ready = await listed(`${to}.m3u8`);
+			progress({ ready, length, speed: ready / ((Date.now() - begin) / 1000) });
 		});
 		p.on("error", reject);
 		p.on("close", code => {

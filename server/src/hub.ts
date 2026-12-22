@@ -9,6 +9,7 @@ import { db } from "./db.ts";
 import { HttpError } from "./errors.ts";
 import { allow } from "./limits.ts";
 import { cleanMedia, isOwnMedia } from "./media.ts";
+import { converting } from "./uploads.ts";
 import { Room, type Saved } from "./room.ts";
 
 const EMPTY_TTL = 30 * 60_000;
@@ -61,7 +62,7 @@ function save(l: Live): void {
 
 function mount(saved: Saved): Live {
 	const live: Live = {
-		room: new Room(saved, () => changed(live)),
+		room: new Room(saved, () => changed(live), converting),
 		conns: new Map(),
 		chat: [],
 		bans: new Map(),
@@ -331,7 +332,11 @@ async function handle(c: Conn, m: ClientMsg): Promise<void> {
 			break;
 		case "seek":
 			need("playback");
-			room.seek(Number(m.pos));
+			{
+				const max = room.seek(Number(m.pos));
+				if (max !== undefined)
+					throw new HttpError(409, `This video is still being converted. For now you can go up to ${Math.floor(max / 60)}:${String(Math.floor(max % 60)).padStart(2, "0")}.`);
+			}
 			break;
 		case "rate":
 			need("playback");
@@ -340,6 +345,7 @@ async function handle(c: Conn, m: ClientMsg): Promise<void> {
 		case "add": {
 			need("add");
 			const items = (Array.isArray(m.items) ? m.items : []).slice(0, 100).flatMap(i => cleanMedia(i) ?? []);
+			for (const i of items) i.duration ??= converting(i.ref)?.length || undefined;
 			if (!items.length) throw new HttpError(400, "That video cannot be added.");
 			const n = room.add(items, name, m.next === true);
 			if (!n) throw new HttpError(400, "The queue is full.");
