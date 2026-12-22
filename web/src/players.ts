@@ -206,7 +206,8 @@ async function vimeo(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Playe
 	p.on("ended", () => ev.ended());
 	p.on("bufferstart", () => ev.buffering(true));
 	p.on("bufferend", () => ev.buffering(false));
-	p.on("error", (e: any) => e.name !== "NotAllowedError" && ev.error("Vimeo could not play this video."));
+	// With a method it is only a refused command, such as a speed the owner does not allow.
+	p.on("error", (e: any) => !e.method && ev.error("Vimeo could not play this video."));
 	await p.ready();
 	dur = await p.getDuration();
 	const ignore = () => {};

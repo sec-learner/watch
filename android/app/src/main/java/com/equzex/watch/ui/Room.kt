@@ -69,6 +69,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -532,9 +533,12 @@ private fun Queue(m: AppModel, r: RoomState) {
 			client.send("subs") { put("url", url) }
 		}
 	}
+	val focus = LocalFocusManager.current
 	fun submit() {
 		val q = text.trim()
 		if (q.isEmpty() || busy) return
+		// Closes the keyboard, which would cover the results.
+		focus.clearFocus()
 		busy = true
 		scope.launch {
 			m.run {
