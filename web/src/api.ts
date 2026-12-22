@@ -72,6 +72,7 @@ export const api = {
 	deleteRoom: (id: string) => json("DELETE", `/api/rooms/${id}`),
 	resolve: (url: string): Promise<Media[]> => json("GET", `/api/resolve?url=${encodeURIComponent(url)}`),
 	search: (q: string): Promise<Media[]> => json("GET", `/api/search?q=${encodeURIComponent(q)}`),
+	drive: (id: string | null, key?: string): Promise<{ url: string }> => json("POST", "/api/drive", { id, key }),
 	segments: (id: string): Promise<[number, number][]> => json("GET", `/api/segments/${id}`),
 	ice: (): Promise<RTCConfiguration> => json("GET", "/api/ice"),
 	uploads: (): Promise<Upload[]> => json("GET", "/api/uploads"),

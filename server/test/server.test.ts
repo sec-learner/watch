@@ -167,6 +167,17 @@ test("uploads: resume, wrong type, ownership, range requests", async () => {
 	assert.equal((await call("POST", "/api/uploads", t, { name: "x.html", size: 200 })).status, 400);
 });
 
+test("Drive links are signed and cannot be changed", async () => {
+	const id = "1HyOcPDV6_eLiwbCfMTYrj98he2Sqa5Fs";
+	assert.equal((await call("POST", "/api/drive", undefined, { id })).status, 401);
+	const { token } = (await call("POST", "/api/session", undefined, { name: "D" })).body;
+	assert.equal((await call("POST", "/api/drive", token, { id: "../x" })).status, 400);
+	const url = (await call("POST", "/api/drive", token, { id })).body.url as string;
+	assert.equal((await call("GET", url.replace("1Hy", "1Hz"))).status, 403);
+	assert.equal((await call("GET", url.replace(/until=\d/, "until=9"))).status, 403);
+	assert.equal((await call("GET", `/api/drive?id=${id}`)).status, 403);
+});
+
 test("no token, no access; internal details stay inside", async () => {
 	assert.equal((await call("GET", "/api/uploads")).status, 401);
 	assert.equal((await call("POST", "/api/rooms", await guest("x"), { permanent: true })).status, 401);

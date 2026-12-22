@@ -1,4 +1,5 @@
 import type { Media } from "../../shared/protocol.ts";
+import { api } from "./api.ts";
 
 export interface PlayerEvents {
 	ended(): void;
@@ -26,13 +27,10 @@ export interface Player {
 }
 
 /** Google Drive refuses players on other websites, so our server passes those files on. */
-function playable(ref: string): string {
+async function playable(ref: string): Promise<string> {
 	if (!ref.startsWith("https://drive.usercontent.google.com/")) return ref;
 	const from = new URL(ref).searchParams;
-	const to = new URLSearchParams({ id: from.get("id") ?? "" });
-	const key = from.get("resourcekey");
-	if (key) to.set("key", key);
-	return `/api/drive?${to}`;
+	return (await api.drive(from.get("id"), from.get("resourcekey") ?? undefined)).url;
 }
 
 async function html5(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Player> {
@@ -65,7 +63,13 @@ async function html5(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Playe
 		dash.initialize(v, m.ref, false);
 		dash.on("error", failed);
 		closeStream = () => dash.destroy();
-	} else v.src = playable(m.ref);
+	} else {
+		try {
+			v.src = await playable(m.ref);
+		} catch {
+			failed();
+		}
+	}
 
 	let blob = "";
 	return {
