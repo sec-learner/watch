@@ -5,9 +5,12 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -191,7 +194,17 @@ private class WebPlayer(c: Context, page: String, origin: String, private val ev
 			mediaPlaybackRequiresUserGesture = false
 			allowFileAccess = false
 		}
-		view.webChromeClient = WebChromeClient()
+		view.webChromeClient = object : WebChromeClient() {
+			/** Copy protection only, as browsers allow by default. Camera and microphone stay refused. */
+			override fun onPermissionRequest(r: PermissionRequest) {
+				val drm = PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+				if (drm in r.resources) r.grant(arrayOf(drm)) else r.deny()
+			}
+			override fun onConsoleMessage(m: ConsoleMessage): Boolean {
+				if (m.messageLevel() >= ConsoleMessage.MessageLevel.WARNING) Log.w("player", m.message().take(300))
+				return true
+			}
+		}
 		view.webViewClient = object : WebViewClient() {
 			override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
 				if (!r.isForMainFrame) return false
