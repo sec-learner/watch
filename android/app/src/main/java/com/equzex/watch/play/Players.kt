@@ -263,11 +263,11 @@ v.on('ended', () => { s = 2; App.state(0); });
 v.on('bufferstart', () => App.state(3));
 v.on('bufferend', () => App.state(s));
 // With a method it is only a refused command, such as a speed the owner does not allow.
-v.on('error', e => { if (!e.method) App.error(0); });
+v.on('error', e => { console.warn('vimeo', e.method, e.name, e.message); if (!e.method) App.error(0); });
 v.ready().then(() => v.getDuration()).then(x => {
 	d = x;
 	cmd = { play: () => v.play().catch(no), pause: () => v.pause().catch(no), seek: x => { t = x; v.setCurrentTime(x).catch(no); }, rate: r => v.setPlaybackRate(r).catch(no) };
 	setInterval(() => App.tick(t, d, s), 250);
-}).catch(() => App.error(0));
+}).catch(e => { console.warn('vimeo', e.name, e.message); App.error(0); });
 </script></body></html>"""
 }
