@@ -14,6 +14,9 @@ process.env.TURN_URLS = "turn:turn.test:3478";
 process.env.TURN_SECRET = "s3cret";
 const { buildApp } = await import("../src/app.ts");
 const { canConvert } = await import("../src/convert.ts");
+const { findSession } = await import("../src/auth.ts");
+// Called directly where a test needs more uploads than the rate limit allows one address.
+const { start: startUpload } = await import("../src/uploads.ts");
 const noFfmpeg = (await canConvert) ? false : "ffmpeg is not installed";
 const app = await buildApp();
 await app.listen({ port: 0, host: "127.0.0.1" });
@@ -192,7 +195,7 @@ test("other video formats become an MP4", { skip: noFfmpeg, timeout: 120_000 }, 
 		const file = path.join(dir, name);
 		ff(["-i", src, ...args, file]);
 		const data = fs.readFileSync(file);
-		const { id } = (await call("POST", "/api/uploads", t, { name, size: data.length })).body;
+		const { id } = await startUpload(findSession(t)!, { name, size: data.length });
 		let r = await call("PUT", `/api/uploads/${id}?offset=0`, t, data, "application/octet-stream");
 		assert.equal(r.body.converting, 0, name);
 		for (let i = 0; i < 300 && !r.body.upload; i++) {
@@ -212,7 +215,7 @@ test("other video formats become an MP4", { skip: noFfmpeg, timeout: 120_000 }, 
 
 	// A playlist dressed up as a video must not make the server open other files or addresses.
 	const trick = Buffer.from("#EXTM3U\n#EXTINF:1,\nhttp://127.0.0.1:1/x.ts\n".padEnd(200, "#"));
-	const { id } = (await call("POST", "/api/uploads", t, { name: "x.mkv", size: trick.length })).body;
+	const { id } = await startUpload(findSession(t)!, { name: "x.mkv", size: trick.length });
 	let r = await call("PUT", `/api/uploads/${id}?offset=0`, t, trick, "application/octet-stream");
 	for (let i = 0; i < 100 && r.status === 200; i++) {
 		await new Promise(f => setTimeout(f, 100));
