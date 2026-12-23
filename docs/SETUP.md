@@ -46,6 +46,18 @@ sudo ss -ltnp | grep ':8090 '
 | `TURN_SECRET` | `~/equzex-watch/coturn/turnserver.conf` ka `static-auth-secret` |
 | `UPLOAD_BASE_URL`, `MEDIA_BASE_URL` | `https://cdn.equzex.in` (step 3 ka cdn block lagane ke baad) |
 
+Video badi disk par rakhne hon to pehli baar chalu karne se **pehle** `docker-compose.override.yml` banao (folder pehle se bana ho, malik `1000:1000`):
+
+```yaml
+volumes:
+  data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/BADI_DISK/equzex-watch
+```
+
 Chalu karo:
 
 ```bash
@@ -139,10 +151,10 @@ Purane version par lautna ho to `.env` me `WATCH_TAG=` ke aage GitHub commit ka 
 
 ### Backup
 
-Database aur uploads dono ek volume me hain. App kuch second rukega:
+Isme accounts aur rooms aate hain, videos nahi (wo bahut badi ho sakti hain). App kuch second rukega:
 
 ```bash
-cd ~/watch && docker compose stop && docker run --rm -v equzex-watch-app_data:/data:ro -v "$PWD":/out alpine tar czf /out/backup-$(date +%F).tgz -C /data . ; docker compose start
+cd ~/watch && docker compose stop && docker run --rm -v equzex-watch-app_data:/data:ro -v "$PWD":/out alpine tar czf /out/backup-$(date +%F).tgz --exclude ./media -C /data . ; docker compose start
 ```
 
 ## 4. APK
