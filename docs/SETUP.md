@@ -218,7 +218,7 @@ GitHub → repo → Settings → Secrets and variables → Actions → New repos
 Dusron ko dene wala APK (Releases page par aata hai):
 
 ```bash
-git tag v1.1.0 && git push origin v1.1.0
+git tag v1.1.1 && git push origin v1.1.1
 ```
 
 Version number tag se aata hai. Release banne ke ek ghante ke andar purane app me "Version … is here" dikhta hai.

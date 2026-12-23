@@ -2,6 +2,10 @@ package com.equzex.watch.net
 
 import android.content.ContentResolver
 import android.content.SharedPreferences
+import android.content.Intent
+import android.os.ParcelFileDescriptor
+import java.io.Closeable
+import java.io.InputStream
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.core.content.edit
@@ -129,18 +133,14 @@ class Api(private val prefs: SharedPreferences) {
 		} ?: throw ApiError(0, "That file could not be opened.")
 		val base = info.uploadBase.ifEmpty { server }
 		val id = call<JsonObject>("POST", "/api/uploads", obj { put("name", name); put("size", size) }, base)["id"]!!.jsonPrimitive.content
+		// Lets us open the file again later, also after the app was closed. Not every app that offers files allows it.
+		val kept = runCatching { cr.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }.isSuccess
 		try {
-			val input = cr.openInputStream(uri) ?: throw ApiError(0, "That file could not be opened.")
-			input.use {
+			SourceFile(cr, uri).use { input ->
 				val buf = ByteArray(info.chunk)
 				var start = 0L
 				while (true) {
-					var len = 0
-					while (len < buf.size) {
-						val n = it.read(buf, len, buf.size - len)
-						if (n < 0) break
-						len += n
-					}
+					val len = input.fill(buf, start)
 					if (len == 0) throw ApiError(0, "The file changed while it was being uploaded.")
 					var sent = 0
 					var failures = 0
@@ -153,7 +153,10 @@ class Api(private val prefs: SharedPreferences) {
 							failures = 0
 							progress((start + sent).toFloat() / size, false)
 							r["upload"]?.let { u -> return@withContext AppJson.decodeFromJsonElement(Upload.serializer(), u) }
-							if (r["converting"] != null) return@withContext converted(id, base, progress)
+							if (r["converting"] != null) {
+								input.close()
+								return@withContext converted(id, base, progress)
+							}
 						} catch (e: ApiError) {
 							if ((e.status != 0 && e.status != 409 && e.status < 500) || ++failures > 8) throw e
 							delay(min(1000L shl failures, 15_000L))
@@ -168,6 +171,8 @@ class Api(private val prefs: SharedPreferences) {
 		} catch (e: CancellationException) {
 			withContext(NonCancellable) { runCatching { raw("DELETE", "/api/uploads/$id", null, base) } }
 			throw e
+		} finally {
+			if (kept) runCatching { cr.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
 		}
 	}
 
@@ -190,5 +195,56 @@ class Api(private val prefs: SharedPreferences) {
 	private companion object {
 		val JSON = "application/json".toMediaType()
 		val BINARY = "application/octet-stream".toMediaType()
+	}
+}
+
+/**
+ * A file that another part of Android hands out. With the usual way of opening it, Android ends our app
+ * as well when that other part stops, for example for an update. This way we only have to open the file again.
+ */
+private class SourceFile(private val cr: ContentResolver, private val uri: Uri) : Closeable {
+	private var input: InputStream? = null
+	private var at = 0L
+
+	/** Fills [buf] with what is in the file from [from] on. Less than that only at the end of the file. */
+	suspend fun fill(buf: ByteArray, from: Long): Int {
+		var len = 0
+		var failures = 0
+		while (len < buf.size) {
+			try {
+				val n = open(from + len).read(buf, len, buf.size - len)
+				if (n < 0) break
+				len += n
+				at += n
+				failures = 0
+			} catch (e: Exception) {
+				if (e is CancellationException) throw e
+				close()
+				if (++failures > 5) throw ApiError(0, "The file could not be read.")
+				delay(500L shl failures)
+			}
+		}
+		return len
+	}
+
+	private fun open(pos: Long): InputStream {
+		input?.takeIf { at == pos }?.let { return it }
+		close()
+		val fd = cr.acquireUnstableContentProviderClient(uri)?.use { it.openFile(uri, "r") } ?: throw IOException("no file")
+		return ParcelFileDescriptor.AutoCloseInputStream(fd).also {
+			input = it
+			var left = pos
+			while (left > 0) {
+				val n = it.skip(left)
+				if (n <= 0) throw IOException("too short")
+				left -= n
+			}
+			at = pos
+		}
+	}
+
+	override fun close() {
+		runCatching { input?.close() }
+		input = null
 	}
 }
