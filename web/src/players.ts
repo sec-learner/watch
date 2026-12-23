@@ -7,6 +7,8 @@ export interface PlayerEvents {
 	error(message: string): void;
 	/** The browser wants a click before it plays sound. */
 	blocked(): void;
+	/** The languages in the video. `choose` takes a place in the list. */
+	sounds(names: string[], now: number, choose: (i: number) => void): void;
 }
 
 export interface Player {
@@ -57,6 +59,13 @@ async function html5(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Playe
 			if (d.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
 			else failed();
 		});
+		hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_e, d) =>
+			// hls.js picks its own first track after this event.
+			setTimeout(() => {
+				if (gone) return;
+				ev.sounds(d.audioTracks.map((t, i) => t.name || t.lang || `Audio ${i + 1}`), Math.max(0, hls.audioTrack), i => (hls.audioTrack = i));
+			}),
+		);
 		hls.loadSource(m.ref);
 		hls.attachMedia(v);
 		closeStream = () => hls.destroy();
@@ -65,8 +74,18 @@ async function html5(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Playe
 		const dash = MediaPlayer().create();
 		dash.initialize(v, m.ref, false);
 		dash.on("error", failed);
+		dash.on("streamInitialized", () => {
+			const list = dash.getTracksFor("audio");
+			ev.sounds(list.map((t, i) => t.labels?.[0]?.text || t.lang || `Audio ${i + 1}`), Math.max(0, list.indexOf(dash.getCurrentTrackFor("audio")!)), i => dash.setCurrentTrack(list[i]));
+		});
 		closeStream = () => dash.destroy();
 	} else {
+		// Only Safari has this list.
+		const list = (v as any).audioTracks as (EventTarget & ArrayLike<{ label: string; language: string; enabled: boolean }>) | undefined;
+		v.addEventListener("loadedmetadata", () => {
+			const all = list ? Array.from(list) : [];
+			ev.sounds(all.map((t, i) => t.label || t.language || `Audio ${i + 1}`), Math.max(0, all.findIndex(t => t.enabled)), i => all.forEach((t, x) => (t.enabled = x === i)));
+		});
 		try {
 			v.src = await playable(m.ref);
 		} catch {

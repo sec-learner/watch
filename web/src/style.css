@@ -104,6 +104,11 @@ details[open] summary { margin-bottom: 1rem; }
 .empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .9rem; padding: 1rem; text-align: center; background: #000c; color: #f5f6fa; }
 .empty button { color: #fff; background: var(--violet); border-color: var(--violet); }
 .empty img { width: 64px; }
+.empty button.calm { background: #ffffff1f; border-color: #ffffff4d; }
+.empty .row { justify-content: center; }
+.empty .ready { display: flex; flex-wrap: wrap; justify-content: center; gap: .3rem 1rem; max-height: 30%; overflow-y: auto; color: #b9c0cf; }
+.empty .ready .yes { color: #3ddc97; }
+.count { font: 700 6rem/1 "Space Grotesk Variable", sans-serif; }
 .controls { padding: .3rem .7rem .5rem; }
 .controls .row { gap: .2rem; }
 .controls button { flex: none; }
@@ -113,6 +118,7 @@ details[open] summary { margin-bottom: 1rem; }
 .vol { width: 80px; }
 .time { font-variant-numeric: tabular-nums; font-size: .88rem; padding: 0 .5rem; white-space: nowrap; }
 .now { font-size: .88rem; }
+.lang { max-width: 130px; }
 .controls select { background: none; border-color: transparent; }
 .controls select option { background: var(--panel); }
 .floats { position: absolute; inset: 0 0 70px; pointer-events: none; overflow: hidden; }
@@ -142,8 +148,18 @@ progress { width: 70px; accent-color: var(--violet); }
 .lines { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: .35rem; overflow-wrap: anywhere; }
 .lines b { color: var(--cyan); }
 .lines .mine b { color: color-mix(in srgb, var(--violet) 65%, var(--text)); }
+.line { display: flex; align-items: flex-start; gap: .3rem; }
+.line .ib { width: 26px; min-height: 26px; opacity: 0; color: var(--dim); }
+.line:hover .ib, .line .ib:focus-visible { opacity: 1; }
+@media (hover: none) { .line .ib { opacity: .6; } }
+.quote { display: block; border-left: 3px solid var(--violet); padding-left: .5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 280px; }
+.quote.grow { max-width: none; }
+.typing { min-height: 1.3em; margin: -.3rem 0; }
 .note { color: var(--dim); font-size: .85rem; }
 
+.talk { touch-action: none; user-select: none; -webkit-user-select: none; }
+.callset .who-vol { width: 110px; }
+.callset .pct { width: 42px; text-align: right; }
 .tiles { display: grid; gap: .6rem; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
 .tile { position: relative; aspect-ratio: 16 / 10; background: var(--raise); border: 2px solid transparent; border-radius: 14px; overflow: hidden; display: grid; place-items: center; }
 .tile.wide { grid-column: span 2; }

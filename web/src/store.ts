@@ -9,6 +9,8 @@ import { toast } from "./ui.tsx";
 export const room = signal<RoomState | null>(null);
 export const members = signal<Member[]>([]);
 export const chat = signal<ChatLine[]>([]);
+/** Names of the people who are typing, by identity. */
+export const typing = signal<Record<string, string>>({});
 export const cid = signal("");
 export const uid = signal("");
 export const online = signal(false);
@@ -35,6 +37,13 @@ let retry: ReturnType<typeof setTimeout> | undefined;
 let tries = 0;
 let floatId = 0;
 
+const typists: Record<string, ReturnType<typeof setTimeout>> = {};
+function stopsTyping(id: string): void {
+	clearTimeout(typists[id]);
+	const { [id]: _, ...rest } = typing.value;
+	typing.value = rest;
+}
+
 export function send(m: ClientMsg): void {
 	if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
 }
@@ -55,6 +64,7 @@ export function leave(): void {
 	room.value = null;
 	members.value = [];
 	chat.value = [];
+	typing.value = {};
 	closed.value = null;
 	online.value = false;
 }
@@ -126,6 +136,12 @@ function receive(m: ServerMsg): void {
 			break;
 		case "chat":
 			chat.value = [...chat.value.slice(-199), m.line];
+			if (m.line.uid) stopsTyping(m.line.uid);
+			break;
+		case "typing":
+			stopsTyping(m.uid);
+			typing.value = { ...typing.value, [m.uid]: m.name };
+			typists[m.uid] = setTimeout(() => stopsTyping(m.uid), 4000);
 			break;
 		case "react": {
 			const f = { id: ++floatId, emoji: m.emoji, name: m.name, x: 5 + Math.random() * 85 };

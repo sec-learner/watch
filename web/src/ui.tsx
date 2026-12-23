@@ -81,6 +81,8 @@ const PATHS = {
 	cc: "M3 5h18v14H3zM10.5 10.5a2 2 0 1 0 0 3M17 10.5a2 2 0 1 0 0 3",
 	send: "M4 12l16-8-5 16-4-7z",
 	plus: "M12 5v14M5 12h14",
+	tune: "M4 7h9M17 7h3M15 5v4M4 17h3M11 17h9M9 15v4",
+	reply: "M10 6l-6 6 6 6M4 12h10a6 6 0 0 1 6 6",
 };
 export type IconName = keyof typeof PATHS;
 export const Icon = (p: { name: IconName }) => (

@@ -156,6 +156,17 @@ export function AccountPage() {
 				<>
 					<Library />
 					<section class="panel">
+						<h2>Email</h2>
+						<Form key={u.email} button="Save email" onSubmit={async f => (await api.email(f.current, f.email), toast("Email saved."))}>
+							<Field label="Email" hint="Only used to reset your password.">
+								<input name="email" type="email" autocomplete="email" defaultValue={u.email} />
+							</Field>
+							<Field label="Current password">
+								<input name="current" type="password" autocomplete="current-password" required />
+							</Field>
+						</Form>
+					</section>
+					<section class="panel">
 						<h2>Change password</h2>
 						<Form
 							button="Change password"
@@ -246,6 +257,7 @@ function Library() {
 				<ul class="list">
 					{list.map(u => (
 						<li key={u.id} class="row">
+							<span class="thumb">{u.thumb && <img src={u.thumb} alt="" loading="lazy" />}</span>
 							<a class="grow clip" href={u.url} target="_blank" rel="noreferrer">
 								{u.name}
 							</a>
@@ -304,7 +316,7 @@ export function AboutPage() {
 				<h3>Privacy</h3>
 				<ul>
 					<li>Calls are encrypted between the people in them. The server only helps them connect and stores nothing.</li>
-					<li>Chat passes through the server and is forgotten when the room closes.</li>
+					<li>The last 100 chat messages of a room are kept on the server until the room is deleted or, for temporary rooms, closes. Daily backups are kept for a week.</li>
 					<li>Uploaded videos can be opened by anyone who has their link.</li>
 					<li>YouTube, Vimeo and other sites receive your IP address when their videos play here.</li>
 				</ul>

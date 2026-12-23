@@ -1,11 +1,11 @@
-import { useSignal } from "@preact/signals";
+import { useSignal, useSignalEffect } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
-	type Action, type Media, type QueueMode, type Role, type SettingsPatch, positionAt, REACTIONS, ROLE_NAMES,
+	type Action, type ChatLine, type Media, type QueueMode, type Role, type SettingsPatch, positionAt, REACTIONS, ROLE_NAMES,
 } from "../../shared/protocol.ts";
 import { api, info, me, uploadFile } from "./api.ts";
 import { CallBar, CallTiles } from "./callview.tsx";
-import { hangUp } from "./call.ts";
+import { duck, hangUp, talking } from "./call.ts";
 import { createPlayer, type Player } from "./players.ts";
 import * as st from "./store.ts";
 import { clock, Field, Form, go, Icon, IconButton, oops, toast } from "./ui.tsx";
@@ -92,6 +92,11 @@ export function RoomPage(p: { id: string }) {
 							</button>
 						))}
 					</div>
+					{can("playback") && (
+						<button disabled={!r.current || !!r.ready} onClick={() => send({ t: "ready", act: "ask" })}>
+							Ready check
+						</button>
+					)}
 					<span class="grow" />
 					<CallBar />
 				</div>
@@ -117,6 +122,48 @@ export function RoomPage(p: { id: string }) {
 
 // ---- player ----
 
+/** Asks everyone whether they are ready, then counts down. */
+function ReadyCheck() {
+	const r = room.value!.ready!;
+	const [now, setNow] = useState(st.serverNow);
+	useEffect(() => {
+		const t = setInterval(() => setNow(st.serverNow()), 100);
+		return () => clearInterval(t);
+	}, []);
+	const cancel = can("playback") && <button class="calm" onClick={() => send({ t: "ready", act: "cancel" })}>Cancel</button>;
+	if (r.at)
+		return (
+			<div class="empty">
+				<p class="count" role="status">{Math.min(3, Math.max(1, Math.ceil((r.at - now) / 1000)))}</p>
+				{cancel}
+			</div>
+		);
+	const people = [...new Map(members.value.map(m => [m.uid, m.name]))];
+	const mine = r.uids.includes(st.uid.value);
+	return (
+		<div class="empty">
+			<h2>Is everyone ready?</h2>
+			<p>
+				{r.uids.length} of {people.length} ready
+			</p>
+			<p class="ready">
+				{people.map(([uid, name]) => (
+					<span key={uid} class={r.uids.includes(uid) ? "yes" : ""}>
+						{r.uids.includes(uid) ? "✓" : "…"} {name}
+					</span>
+				))}
+			</p>
+			<div class="row wrap">
+				<button class={mine ? "calm" : ""} onClick={() => send({ t: "ready", act: mine ? "no" : "yes" })}>
+					{mine ? "Not yet" : "I'm ready"}
+				</button>
+				{can("playback") && <button class="calm" onClick={() => send({ t: "ready", act: "go" })}>Start now</button>}
+				{cancel}
+			</div>
+		</div>
+	);
+}
+
 function Stage() {
 	const box = useRef<HTMLDivElement>(null);
 	const frame = useRef<HTMLDivElement>(null);
@@ -128,6 +175,9 @@ function Stage() {
 	const problem = useSignal("");
 	const volume = useSignal(Number(localStorage.getItem("watch.volume") ?? 0.8));
 	const lastVolume = useRef(0.8);
+	const sounds = useSignal<{ names: string[]; now: number; choose: (i: number) => void } | null>(null);
+	/** 1, or less while someone talks. */
+	const share = useRef(1);
 	const r = room.value!;
 	const cur = r.current;
 
@@ -135,7 +185,25 @@ function Stage() {
 		if (v > 0) lastVolume.current = v;
 		volume.value = v;
 		localStorage.setItem("watch.volume", String(v));
-		player.current?.volume(v);
+		player.current?.volume(v * share.current);
+	};
+	useSignalEffect(() => {
+		const goal = talking.value && duck.value ? 0.25 : 1;
+		if (goal === share.current) return;
+		// In small steps, so that it fades instead of jumping. Back up more slowly than down.
+		const t = setInterval(() => {
+			const d = goal - share.current;
+			share.current = Math.abs(d) < 0.08 ? goal : share.current + Math.sign(d) * (d < 0 ? 0.15 : 0.075);
+			player.current?.volume(volume.peek() * share.current);
+			if (share.current === goal) clearInterval(t);
+		}, 60);
+		return () => clearInterval(t);
+	});
+	const listenTo = (i: number) => {
+		const s = sounds.value;
+		if (!s) return;
+		s.choose(i);
+		sounds.value = { ...s, now: i };
 	};
 
 	// One player per queue entry.
@@ -144,6 +212,7 @@ function Stage() {
 		dur.value = cur?.duration ?? 0;
 		blocked.value = false;
 		problem.value = "";
+		sounds.value = null;
 		if (!cur) return;
 		let gone = false;
 		let p: Player | null = null;
@@ -210,11 +279,18 @@ function Stage() {
 			buffering: on => send({ t: "status", status: on ? "buffering" : document.hidden ? "away" : "ok" }),
 			error: m => (problem.value = m),
 			blocked: () => (blocked.value = true),
+			sounds: (names, now, choose) => {
+				if (gone || names.length < 2) return;
+				sounds.value = { names, now, choose };
+				// The language picked last time, when this video has it too.
+				const i = names.indexOf(localStorage.getItem("watch.sound") ?? "");
+				if (i >= 0 && i !== now) listenTo(i);
+			},
 		}).then(
 			made => {
 				if (gone) return made.destroy();
 				p = player.current = made;
-				made.volume(volume.value);
+				made.volume(volume.value * share.current);
 				made.subtitles?.(room.value?.current?.subs);
 				tick();
 			},
@@ -282,7 +358,8 @@ function Stage() {
 					</div>
 				)}
 				{r.play.wait && !problem.value && <p class="notice">This video is still being converted. It continues by itself in a moment.</p>}
-				{blocked.value && !problem.value && (
+				{r.ready && !problem.value && <ReadyCheck />}
+				{blocked.value && !r.ready && !problem.value && (
 					<div class="empty">
 						<button
 							class="primary big"
@@ -335,6 +412,25 @@ function Stage() {
 					)}
 					<span class="time">{live ? "Live" : `${clock(shown)} / ${clock(dur.value)}`}</span>
 					<span class="grow clip dim now">{waiting.length ? `Waiting for ${waiting.map(m => m.name).join(", ")}` : cur?.title}</span>
+					{sounds.value && (
+						<select
+							class="lang"
+							aria-label="Audio language"
+							title="Audio language, only for you"
+							value={sounds.value.now}
+							onChange={e => {
+								const i = Number(e.currentTarget.value);
+								localStorage.setItem("watch.sound", sounds.value!.names[i]);
+								listenTo(i);
+							}}
+						>
+							{sounds.value.names.map((n, i) => (
+								<option key={n} value={i}>
+									{n}
+								</option>
+							))}
+						</select>
+					)}
 					<select
 						aria-label="Speed"
 						value={r.play.rate}
@@ -420,7 +516,7 @@ function Queue() {
 		setProgress(0);
 		try {
 			const u = await uploadFile(file, (p, c) => { setProgress(p); setConverting(c); }, cancel.current.signal);
-			add([{ kind: "file", ref: u.url, title: u.name }]);
+			add([{ kind: "file", ref: u.url, title: u.name, thumb: u.thumb }]);
 		} catch (e) {
 			oops(e);
 		}
@@ -475,7 +571,7 @@ function Queue() {
 								onClick={() =>
 									api.uploads().then(l => {
 										if (!l.length) toast("You have no uploaded videos yet.");
-										else setFound(l.map(u => ({ kind: "file", ref: u.url, title: u.name })));
+										else setFound(l.map(u => ({ kind: "file", ref: u.url, title: u.name, thumb: u.thumb })));
 									}, oops)
 								}
 							>
@@ -574,6 +670,10 @@ function Chat() {
 	const list = useRef<HTMLDivElement>(null);
 	const stick = useRef(true);
 	const lines = chat.value;
+	const [answer, setAnswer] = useState<ChatLine | null>(null);
+	const input = useRef<HTMLInputElement>(null);
+	const told = useRef(0);
+	const typists = Object.values(st.typing.value);
 	useEffect(() => {
 		if (stick.current && list.current) list.current.scrollTop = list.current.scrollHeight;
 	}, [lines]);
@@ -589,9 +689,26 @@ function Chat() {
 			>
 				{lines.map(c =>
 					c.uid ? (
-						<p key={c.id} class={c.uid === st.uid.value ? "mine" : ""}>
-							<b>{c.name}</b> <Rich text={c.text} />
-						</p>
+						<div key={c.id} class={`line${c.uid === st.uid.value ? " mine" : ""}`}>
+							<div class="grow">
+								{c.reply && (
+									<small class="quote">
+										<b>{c.reply.name}</b> {c.reply.text}
+									</small>
+								)}
+								<b>{c.name}</b> <Rich text={c.text} />
+							</div>
+							{can("chat") && (
+								<IconButton
+									icon="reply"
+									label={`Reply to ${c.name}`}
+									onClick={() => {
+										setAnswer(c);
+										input.current?.focus();
+									}}
+								/>
+							)}
+						</div>
 					) : (
 						<p key={c.id} class="note">
 							{c.text}
@@ -600,6 +717,17 @@ function Chat() {
 				)}
 				<div ref={end} />
 			</div>
+			<small class="typing" role="status">
+				{typists.length > 0 && (typists.length > 2 ? "Several people are typing…" : `${typists.join(" and ")} ${typists.length > 1 ? "are" : "is"} typing…`)}
+			</small>
+			{answer && can("chat") && (
+				<div class="row">
+					<small class="quote grow clip">
+						Reply to <b>{answer.name}</b> {answer.text}
+					</small>
+					<IconButton icon="close" label="Cancel reply" onClick={() => setAnswer(null)} />
+				</div>
+			)}
 			{can("chat") ? (
 				<form
 					class="row"
@@ -608,11 +736,27 @@ function Chat() {
 						const i = e.currentTarget.elements.namedItem("text") as HTMLInputElement;
 						if (!i.value.trim() || !st.online.value) return;
 						stick.current = true;
-						send({ t: "chat", text: i.value });
+						send({ t: "chat", text: i.value, reply: answer?.id });
 						i.value = "";
+						told.current = 0;
+						setAnswer(null);
 					}}
 				>
-					<input name="text" class="grow" maxLength={500} autocomplete="off" placeholder="Message" aria-label="Message" />
+					<input
+						ref={input}
+						name="text"
+						class="grow"
+						maxLength={500}
+						autocomplete="off"
+						placeholder="Message"
+						aria-label="Message"
+						onInput={e => {
+							if (!e.currentTarget.value || Date.now() - told.current < 2500) return;
+							told.current = Date.now();
+							send({ t: "typing" });
+						}}
+						onKeyDown={e => e.key === "Escape" && setAnswer(null)}
+					/>
 					<button class="ib on" aria-label="Send">
 						<Icon name="send" />
 					</button>

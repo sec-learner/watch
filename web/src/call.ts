@@ -11,11 +11,46 @@ export const remote = signal<Record<string, MediaStream>>({});
 export const states = signal<Record<string, RTCPeerConnectionState>>({});
 export const speaking = signal<Record<string, boolean>>({});
 
+// ---- what each person likes, remembered in this browser ----
+
+function remembered<T>(key: string, fallback: T) {
+	const s = signal<T>(JSON.parse(localStorage.getItem(key) ?? "null") ?? fallback);
+	s.subscribe(v => localStorage.setItem(key, JSON.stringify(v)));
+	return s;
+}
+/** Lower the video while someone talks. */
+export const duck = remembered("watch.duck", true);
+/** The microphone is only on while a button or V is held. */
+export const pushToTalk = remembered("watch.ptt", false);
+/** How loud each person is, from 0 to 2, by identity. */
+export const volumes = remembered<Record<string, number>>("watch.volumes", {});
+export const volumeOf = (id: string) => volumes.value[members.value.find(m => m.cid === id)?.uid ?? ""] ?? 1;
+
+/** Someone else is talking, or was a moment ago. Short pauses do not count as silence. */
+export const talking = signal(false);
+let quiet: ReturnType<typeof setTimeout> | undefined;
+effect(() => {
+	if (Object.entries(speaking.value).some(([id, on]) => on && volumeOf(id) > 0)) {
+		clearTimeout(quiet);
+		quiet = undefined;
+		talking.value = true;
+	} else if (talking.peek()) quiet ??= setTimeout(() => ((quiet = undefined), (talking.value = false)), 1200);
+});
+
+// A media element cannot go above 100%, and on iPhones it ignores its volume. Then the sound takes another way.
+const fixed = (() => {
+	const a = document.createElement("audio");
+	a.volume = 0.5;
+	return a.volume !== 0.5;
+})();
+export const boosted = (v: number) => v > 1 || (fixed && v !== 1);
+
 interface Peer {
 	pc: RTCPeerConnection;
 	/** The side that made the first offer also repairs the connection. */
 	caller: boolean;
 	stream: MediaStream;
+	gain?: GainNode;
 	early: RTCIceCandidateInit[];
 	stop: () => void;
 }
@@ -63,7 +98,8 @@ export async function join(): Promise<void> {
 		// Without a microphone you can still join and listen.
 		const mic = await openMic();
 		if ((active.value as string) !== "joining") return cleanup();
-		mine.value = { mic, cam: false, screen: false };
+		if (audio) audio.enabled = !pushToTalk.value;
+		mine.value = { mic: mic && !pushToTalk.value, cam: false, screen: false };
 		active.value = "yes";
 		announce();
 	} catch (e) {
@@ -114,6 +150,28 @@ export async function toggleMic(): Promise<void> {
 	}
 	audio.enabled = !audio.enabled;
 	publish({ mic: audio.enabled });
+}
+
+let held = false;
+/** Push to talk: on while the button is held. */
+export async function talk(on: boolean): Promise<void> {
+	if (active.value !== "yes" || held === on) return;
+	held = on;
+	if (!audio) {
+		if (!on || !(await openMic())) return;
+		for (const p of peers.values()) sender(p, "audio")?.replaceTrack(audio).catch(() => {});
+	}
+	// Let go while the browser was still asking for the microphone.
+	audio!.enabled = held;
+	if (mine.value.mic !== held) publish({ mic: held });
+}
+export function setPushToTalk(on: boolean): void {
+	pushToTalk.value = on;
+	held = false;
+	if (on && audio) {
+		audio.enabled = false;
+		publish({ mic: false });
+	}
 }
 
 /** Camera and screen share one video slot, so switching never renegotiates. */
@@ -172,7 +230,7 @@ function create(id: string, caller: boolean): Peer {
 	pc.onicecandidate = e => e.candidate && say({ ice: e.candidate.toJSON() });
 	pc.ontrack = e => {
 		p.stream.addTrack(e.track);
-		if (e.track.kind === "audio") p.stop = listen(id, p.stream);
+		if (e.track.kind === "audio") p.stop = listen(id, p);
 		// A new object, so that the video element notices the added track.
 		p.stream = new MediaStream(p.stream.getTracks());
 		remote.value = { ...remote.value, [id]: p.stream };
@@ -236,11 +294,17 @@ function drop(id: string): void {
 }
 
 /** Lights up the tile of whoever is talking. */
-function listen(id: string, stream: MediaStream): () => void {
+function listen(id: string, p: Peer): () => void {
 	if (!ctx) return () => {};
 	const node = ctx.createAnalyser();
 	node.fftSize = 512;
-	ctx.createMediaStreamSource(stream).connect(node);
+	const source = ctx.createMediaStreamSource(p.stream);
+	source.connect(node);
+	const gain = ctx.createGain();
+	gain.gain.value = 0;
+	source.connect(gain).connect(ctx.destination);
+	p.gain = gain;
+	volumes.value = { ...volumes.value };
 	const buf = new Float32Array(node.fftSize);
 	const timer = setInterval(() => {
 		node.getFloatTimeDomainData(buf);
@@ -249,7 +313,8 @@ function listen(id: string, stream: MediaStream): () => void {
 	}, 200);
 	return () => {
 		clearInterval(timer);
-		node.disconnect();
+		source.disconnect();
+		gain.disconnect();
 	};
 }
 
@@ -269,6 +334,13 @@ callHook.on = e => {
 		);
 	}
 };
+
+effect(() => {
+	for (const [id, p] of peers) {
+		const v = volumeOf(id);
+		if (p.gain) p.gain.gain.value = boosted(v) ? v : 0;
+	}
+});
 
 effect(() => {
 	const inCall = new Set(members.value.filter(m => m.call).map(m => m.cid));

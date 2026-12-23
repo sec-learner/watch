@@ -14,10 +14,12 @@ const port = 8099;
 const base = `http://localhost:${port}`;
 const clip = join(import.meta.dirname, "fixtures/clip.webm");
 
-const server = spawn("node", ["server/src/index.ts"], {
-	env: { ...process.env, PORT: port, DATA_DIR: join(dir, "data"), PUBLIC_URL: base, STUN_URLS: "" },
-	stdio: "inherit",
-});
+const start = () =>
+	spawn("node", ["server/src/index.ts"], {
+		env: { ...process.env, PORT: port, DATA_DIR: join(dir, "data"), PUBLIC_URL: base, STUN_URLS: "", APP_REPO: "" },
+		stdio: "inherit",
+	});
+let server = start();
 const browser = await chromium.launch({
 	args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required"],
 });
@@ -107,9 +109,70 @@ try {
 		await a.click(".tabs >> text=Room");
 		await a.screenshot({ path: join(shots, "settings.png") });
 	}
+
+	// ---- chat ----
+	await b.fill("[name=text]", "nice scene");
+	await a.click(".tabs >> text=Chat");
+	await until("typing is shown", async () => (await a.locator(".typing").textContent()).includes("Ravi is typing"));
+	await b.keyboard.press("Enter");
+	await a.locator(".line", { hasText: "nice scene" }).hover();
+	await a.click('.line:has-text("nice scene") [aria-label="Reply to Ravi"]');
+	await a.fill("[name=text]", "the best one");
+	await a.keyboard.press("Enter");
+	await b.waitForSelector('.line:has-text("the best one") .quote:has-text("nice scene")');
+	assert.equal(await a.locator(".typing").textContent(), "");
+	console.log("ok  - reply shows what it answers");
+
+	// ---- ready check ----
+	await a.click("text=Ready check");
+	await until("a ready check pauses the video", () => b.evaluate(() => document.querySelector(".mount video").paused));
+	if (shots) await a.screenshot({ path: join(shots, "ready.png") });
+	await b.click("text=I'm ready");
+	await b.waitForSelector(".count");
+	if (shots) await b.screenshot({ path: join(shots, "countdown.png") });
+	await until("the countdown starts the video", () => a.evaluate(() => !document.querySelector(".mount video").paused && !document.querySelector(".count")));
+
+	// ---- call ---- (the test microphones beep all the time)
+	const loud = p => p.evaluate(() => document.querySelector(".mount video").volume);
+	const full = 0.8;
+	await until("the video gets quieter while someone talks", async () => (await loud(a)) < full * 0.3);
+	await a.click('[aria-label="Call settings"]');
+	if (shots) await a.screenshot({ path: join(shots, "callset.png") });
+	await a.click("text=Lower the video when someone talks");
+	await until("and loud again when that is turned off", async () => Math.abs((await loud(a)) - full) < 0.01);
+	await a.fill('[aria-label="Volume of Ravi"]', "0.5");
+	const voice = p => p.evaluate(() => [...document.querySelectorAll(".tile video")].map(v => [v.volume, v.muted]).find((_, i) => !document.querySelectorAll(".tile")[i].textContent.includes("You")));
+	await until("one person can be made quieter", async () => String(await voice(a)) === "0.5,false");
+	await a.fill('[aria-label="Volume of Ravi"]', "1.5");
+	await until("above 100% the sound goes through the amplifier", async () => (await voice(a))[1] === true);
+	await a.click("text=/Push to talk/");
+	const micOff = () => b.locator('.tile:has-text("Asha") .label .icon').count();
+	await until("push to talk starts muted", async () => (await micOff()) === 1);
+	await a.locator(".talk").hover();
+	await a.mouse.down();
+	await until("holding the button turns the microphone on", async () => (await micOff()) === 0);
+	await a.mouse.up();
+	await until("letting go turns it off", async () => (await micOff()) === 1);
+	await a.evaluate(() => document.activeElement?.blur());
+	await a.keyboard.down("v");
+	await until("the V key works too", async () => (await micOff()) === 0);
+	await a.keyboard.up("v");
+	await until("V released", async () => (await micOff()) === 1);
+	await a.click('[aria-label="Call settings"]');
+
 	await b.click("text=Leave");
 	await until("leaving removes the tile", async () => (await a.locator(".tile").count()) === 1);
 	assert.deepEqual(errors, []);
+
+	// ---- chat after a restart ----
+	server.kill();
+	await new Promise(f => server.once("exit", f));
+	server = start();
+	await until("server is back", async () => (await fetch(`${base}/healthz`)).ok);
+	await b.goto(a.url());
+	await b.click(".tabs >> text=Chat");
+	await b.waitForSelector('.line:has-text("the best one") .quote:has-text("nice scene")');
+	console.log("ok  - chat is still there after a restart");
 	console.log("all good");
 } finally {
 	await browser.close();

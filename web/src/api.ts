@@ -59,6 +59,7 @@ export const api = {
 		signInWith(json("POST", "/api/auth/register", { name, email, password })),
 	password: (current: string, password: string) => signInWith(json("POST", "/api/auth/password", { current, password })),
 	reset: (tok: string, password: string) => signInWith(json("POST", "/api/auth/reset", { token: tok, password })),
+	email: async (current: string, email: string) => (me.value = await json("POST", "/api/auth/email", { current, email })),
 	forgot: (email: string) => json("POST", "/api/auth/forgot", { email }),
 	logout: async () => {
 		await json("POST", "/api/auth/logout").catch(() => {});
