@@ -173,10 +173,10 @@ Phir `docker compose up -d`. Backup dekho:
 docker exec equzex-watch-app ls -lh /data/backups
 ```
 
-**Backup wapas lagana** (tareekh badal kar). Purana database `watch-old.db` naam se bacha rehta hai:
+**Backup wapas lagana** (tareekh badal kar). Purana database `old-db` folder me bacha rehta hai. Folder pehle se ho to command ruk jayegi, tab doosra naam likho:
 
 ```bash
-cd ~/watch && docker compose stop && docker compose run --rm web sh -c 'cd /data && mv watch.db watch-old.db && rm -f watch.db-wal watch.db-shm && cp backups/watch-2026-12-23.db watch.db'; docker compose start
+cd ~/watch && docker compose stop && docker compose run --rm web sh -c 'cd /data && mkdir old-db && mv watch.db* old-db/ && cp backups/watch-2026-12-23.db watch.db'; docker compose start
 ```
 
 ### Password reset email
