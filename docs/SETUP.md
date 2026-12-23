@@ -104,10 +104,12 @@ sudo nginx -t && sudo systemctl reload nginx
 Sab theek lage to purana roko (delete nahi hota):
 
 ```bash
-cd ~/equzex-watch && docker compose -f docker/docker-compose.equzex.yml stop
+docker update --restart=no equzex-app equzex-postgres equzex-redis && docker stop equzex-app equzex-postgres equzex-redis
 ```
 
-`equzex-coturn` ko mat rokna, calls usi se chalti hain. 
+Wapas chalane ho to: `docker start equzex-postgres equzex-redis equzex-app`.
+
+`equzex-coturn` ko mat rokna, calls usi se chalti hain.
 
 ### Purane accounts, rooms aur videos laana
 
@@ -149,10 +151,48 @@ Purane version par lautna ho to `.env` me `WATCH_TAG=` ke aage GitHub commit ka 
 
 ### Backup
 
-Isme accounts aur rooms aate hain, videos nahi (wo bahut badi ho sakti hain). App kuch second rukega:
+App **roz apne aap** database ka backup leta hai (accounts, rooms, chat) aur pichhle 7 rakhta hai. Videos isme nahi aate.
+Backup shuru me data wali disk par hi bante hain. Doosri disk par rakhne ke liye folder banao:
 
 ```bash
-cd ~/watch && docker compose stop && docker run --rm -v equzex-watch-app_data:/data:ro -v "$PWD":/out alpine tar czf /out/backup-$(date +%F).tgz --exclude ./media -C /data . ; docker compose start
+mkdir -p ~/watch/backups && sudo chown 1000:1000 ~/watch/backups && sudo chmod 700 ~/watch/backups
+```
+
+aur `docker-compose.override.yml` me sabse upar ye jodo:
+
+```yaml
+services:
+  web:
+    volumes:
+      - ./backups:/data/backups
+```
+
+Phir `docker compose up -d`. Backup dekho:
+
+```bash
+docker exec equzex-watch-app ls -lh /data/backups
+```
+
+**Backup wapas lagana** (tareekh badal kar). Purana database `watch-old.db` naam se bacha rehta hai:
+
+```bash
+cd ~/watch && docker compose stop && docker compose run --rm web sh -c 'cd /data && mv watch.db watch-old.db && rm -f watch.db-wal watch.db-shm && cp backups/watch-2026-12-23.db watch.db'; docker compose start
+```
+
+### Password reset email
+
+`.env` me `SMTP_URL` aur `MAIL_FROM` bharo. Gmail ho to pehle Google account me 2-step verification on karke
+[App password](https://myaccount.google.com/apppasswords) banao:
+
+```
+SMTP_URL=smtps://aapka.naam%40gmail.com:APPPASSWORD@smtp.gmail.com
+MAIL_FROM=equzex <aapka.naam@gmail.com>
+```
+
+`@` ki jagah `%40`, aur app password bina space ke. Phir `docker compose up -d`, aur ek test email bhejo:
+
+```bash
+docker exec equzex-watch-app node --disable-warning=ExperimentalWarning server/src/mail-test.ts AAPKA_EMAIL
 ```
 
 ## 4. APK
@@ -178,8 +218,10 @@ GitHub → repo → Settings → Secrets and variables → Actions → New repos
 Dusron ko dene wala APK (Releases page par aata hai):
 
 ```bash
-git tag v1.0.0 && git push origin v1.0.0
+git tag v1.1.0 && git push origin v1.1.0
 ```
+
+Version number tag se aata hai. Release banne ke ek ghante ke andar purane app me "Version … is here" dikhta hai.
 
 Room ke link seedhe app me khulein, iske liye key ka SHA-256 `.env` me `ANDROID_CERT_SHA256` me daalo:
 

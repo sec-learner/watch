@@ -389,8 +389,8 @@ test("several languages and a picture", { skip: noFfmpeg, timeout: 120_000 }, as
 		assert.ok(upload.url.endsWith(`/media/${id}.m3u8`), name);
 		const list = await (await fetch(`${base}/media/${id}.m3u8`)).text();
 		// The file says that English is the main sound.
-		assert.match(list, /NAME="English",DEFAULT=YES,LANGUAGE="eng",URI="[0-9a-f]+_1\.m3u8"/, name);
-		assert.match(list, /NAME="Hindi",DEFAULT=NO,LANGUAGE="hin",URI="[0-9a-f]+_2\.m3u8"/, name);
+		assert.match(list, /NAME="English",DEFAULT=YES,LANGUAGE="eng",(CHANNELS="\d+",)?URI="[0-9a-f]+_1\.m3u8"/, name);
+		assert.match(list, /NAME="Hindi",DEFAULT=NO,LANGUAGE="hin",(CHANNELS="\d+",)?URI="[0-9a-f]+_2\.m3u8"/, name);
 		for (const n of [0, 1, 2]) {
 			assert.match(await (await fetch(`${base}/media/${id}_${n}.m3u8`)).text(), /#EXT-X-ENDLIST/);
 			const codec = execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", path.join(media, `${id}_${n}.m4s`)]).toString().trim();
