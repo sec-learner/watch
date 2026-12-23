@@ -33,7 +33,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -158,6 +161,7 @@ private fun Middle(content: @Composable () -> Unit) = Column(
 	Alignment.CenterHorizontally,
 ) { content() }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InRoom(m: AppModel, r: RoomState, members: List<Member>) {
 	val activity = LocalActivity.current ?: return
@@ -202,8 +206,11 @@ private fun InRoom(m: AppModel, r: RoomState, members: List<Member>) {
 		// Always at the same place in the layout, so that full screen and the small window keep the player.
 		Stage(m, r, members, full, bare, if (full || bare) Modifier.weight(1f) else Modifier) { full = !full }
 		if (!full && !bare) {
-			CallBar(m, r, members)
-			Tiles(m, members)
+			// The keyboard needs the space.
+			if (!WindowInsets.isImeVisible) {
+				CallBar(m, r, members)
+				Tiles(m, members)
+			}
 			Tabs(m, r, members, Modifier.weight(1f))
 		}
 	}
