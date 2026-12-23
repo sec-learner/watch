@@ -88,13 +88,11 @@ sudo grep -rl "equzex.in" /etc/nginx/sites-enabled/ /etc/nginx/conf.d/
 sudo cp -a /etc/nginx ~/nginx-backup-$(date +%F)
 ```
 
-`watch.equzex.in` wale `server { }` block me `ssl_...` lines waise hi rehne do. Purane `location` blocks hata kar ye rakho:
+Domain ko port 8090 par bhejo. Server ki config is repo me jaan-boojh kar nahi rakhi jati. Zaroori baatein:
 
-(Server ki config repo me nahi rakhi jati.)
-
-`cdn.equzex.in` (Cloudflare ke bina) wale block me sirf ye do raaste kholo:
-
-(Server ki config repo me nahi rakhi jati.)
+- WebSocket ke liye `Upgrade` aur `Connection` headers aage bhejo.
+- `X-Forwarded-For` me visitor ka asli address do.
+- Uploads aur videos ke raaste par `proxy_buffering` aur `proxy_request_buffering` band rakho.
 
 ```bash
 sudo nginx -t && sudo systemctl reload nginx
