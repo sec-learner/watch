@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -231,9 +233,9 @@ private fun RoomOptions(m: AppModel, account: Boolean, close: () -> Unit) {
 
 @Composable
 fun Toggle(label: String, on: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) =
-	Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+	Row(Modifier.fillMaxWidth().toggleable(on, enabled, Role.Switch, change), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
 		Text(label, Modifier.weight(1f))
-		Switch(on, change, enabled = enabled)
+		Switch(on, null, Modifier.padding(vertical = 8.dp), enabled = enabled)
 	}
 
 @Composable
