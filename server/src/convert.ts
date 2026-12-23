@@ -32,6 +32,8 @@ interface Stream {
 	codec_type: string;
 	codec_name?: string;
 	pix_fmt?: string;
+	width?: number;
+	height?: number;
 	disposition?: { default?: number; attached_pic?: number };
 	tags?: { language?: string; title?: string };
 }
@@ -98,7 +100,7 @@ export function plan(streams: Stream[]): string[] {
 /** Several languages: each gets its own file, and everyone downloads only the one they listen to. */
 const languages = (sounds: Stream[]): string[] => [
 	"-var_stream_map",
-	["v:0,agroup:a", ...sounds.map((s, i) => `a:${i},agroup:a${code(s) ? `,language:${code(s)}` : ""}${i ? "" : ",default:yes"}`)].join(" "),
+	["v:0", ...sounds.map((_, i) => `a:${i}`)].join(" "),
 ];
 
 async function probe(file: string, ext: string): Promise<{ streams?: Stream[]; format?: { duration?: string } }> {
@@ -144,6 +146,19 @@ const listed = async (playlist: string): Promise<number> => {
 	return [...text.matchAll(/#EXTINF:([\d.]+)/g)].reduce((n, m) => n + Number(m[1]), 0);
 };
 
+/** The exact kind of H.264, such as avc1.64001f, from the start of a converted file. Other videos have none. */
+async function h264Kind(file: string): Promise<string | null> {
+	const f = await fsp.open(file).catch(() => null);
+	if (!f) return null;
+	try {
+		const { buffer, bytesRead } = await f.read(Buffer.alloc(8192), 0, 8192, 0);
+		const at = buffer.subarray(0, bytesRead).indexOf("avcC");
+		return at < 0 ? null : `avc1.${buffer.subarray(at + 5, at + 8).toString("hex")}`;
+	} finally {
+		await f.close();
+	}
+}
+
 /** Writes a picture from the video to `<to>.jpg`. False when there is none to take. */
 export async function thumbnail(from: string, ext: string, to: string): Promise<boolean> {
 	// Converted videos are MP4 inside.
@@ -187,16 +202,30 @@ export async function toStream(from: string, ext: string, to: string, progress: 
 	const many = sounds.length > 1;
 	const out = many ? `${to}_%v` : to;
 	const parts = many ? [0, ...sounds.map((_, i) => i + 1)].map(i => `${to}_${i}.m3u8`) : [`${to}.m3u8`];
-	const ready = async () => Math.min(...(await Promise.all(parts.map(listed))));
+	const ready = async () => {
+		const each = await Promise.all(parts.map(listed));
+		// The languages are at most a part or two behind the video, unless one is shorter than it.
+		return Math.max(Math.min(...each), each[0] - 15);
+	};
 
-	// ffmpeg calls the languages audio_1, audio_2. People should read their real names.
-	const names = soundNames(sounds);
+	// The list of languages. ffmpeg only completes its own at the very end, which is too late for watching meanwhile.
 	let named = !many;
 	const name = async () => {
-		const text = named ? "" : await fsp.readFile(`${to}_list.m3u8`, "utf8").catch(() => "");
-		if (!text.includes("#EXT-X-STREAM-INF")) return;
+		if (named) return;
 		named = true;
-		await fsp.writeFile(`${to}.m3u8`, text.replace(/NAME="audio_(\d+)"/g, (_, n) => `NAME="${names[Number(n) - 1]}"`));
+		const id = path.basename(to);
+		const { width = 0, height = 0 } = pick(info.streams ?? []).video ?? {};
+		const kind = await h264Kind(`${to}_0.m4s`);
+		const names = soundNames(sounds);
+		await fsp.writeFile(`${to}.m3u8`, [
+			"#EXTM3U",
+			"#EXT-X-VERSION:7",
+			...sounds.map((s, i) => `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="${names[i]}",DEFAULT=${i ? "NO" : "YES"},AUTOSELECT=YES${code(s) ? `,LANGUAGE="${code(s)}"` : ""},URI="${id}_${i + 1}.m3u8"`),
+			`#EXT-X-STREAM-INF:BANDWIDTH=${length ? Math.ceil(size * 8 / length) : 5_000_000}`
+				+ (width && height ? `,RESOLUTION=${width}x${height}` : "") + (kind ? `,CODECS="${kind},mp4a.40.2"` : "") + `,AUDIO="a"`,
+			`${id}_0.m3u8`,
+			"",
+		].join("\n"));
 	};
 
 	await new Promise<void>((resolve, reject) => {
@@ -204,8 +233,8 @@ export async function toStream(from: string, ext: string, to: string, progress: 
 			"nice",
 			["-n", "15", "ffmpeg", "-nostdin", "-v", "error", "-y", "-progress", "pipe:1", "-fflags", "+genpts", ...input(ext), "-i", from, ...streams,
 				"-map_metadata", "-1", "-map_chapters", "-1", "-f", "hls", "-hls_time", "6", "-hls_list_size", "0",
-				"-hls_playlist_type", "event", "-hls_segment_type", "fmp4", "-hls_flags", "single_file", 
-				...(many ? ["-master_pl_name", `${path.basename(to)}_list.m3u8`, ...languages(sounds)] : []),
+				"-hls_playlist_type", "event", "-hls_segment_type", "fmp4", "-hls_flags", "single_file",
+				...(many ? languages(sounds) : []),
 				"-hls_segment_filename", `${out}.m4s`, `${out}.m3u8`],
 			{ stdio: ["ignore", "pipe", "pipe"], timeout: MAX_MS, killSignal: "SIGKILL" },
 		);
@@ -214,8 +243,8 @@ export async function toStream(from: string, ext: string, to: string, progress: 
 		p.stderr.on("data", d => (errors = (errors + d).slice(-500)));
 		// ffmpeg reports twice a second.
 		p.stdout.on("data", async () => {
-			await name();
-			const done = named ? await ready() : 0;
+			const done = await ready();
+			if (done) await name();
 			progress({ ready: done, length, speed: done / ((Date.now() - begin) / 1000) });
 		});
 		p.on("error", reject);
