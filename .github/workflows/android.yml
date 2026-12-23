@@ -47,6 +47,8 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then export VERSION_NAME="${GITHUB_REF_NAME#v}"; fi
           ./gradlew --console=plain testDebugUnitTest lintDebug assembleRelease
       - run: cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/equzex-watch.apk"
+      - name: Show who signed it
+        run: $(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)/apksigner verify --print-certs "$RUNNER_TEMP/equzex-watch.apk" | grep SHA-256
       - uses: actions/upload-artifact@v5
         with:
           name: equzex-watch-apk
@@ -55,4 +57,7 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/equzex-watch.apk" --title "equzex watch $GITHUB_REF_NAME" --generate-notes
+        # The release is there already when it was made on the website.
+        run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null || gh release create "$GITHUB_REF_NAME" --title "equzex watch $GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/equzex-watch.apk" --clobber

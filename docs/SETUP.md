@@ -221,6 +221,8 @@ Dusron ko dene wala APK (Releases page par aata hai):
 git tag v1.1.1 && git push origin v1.1.1
 ```
 
+Ya website par: Releases → Draft a new release → naya tag `v1.1.1` likho → Publish. APK 5-6 minute me khud jud jata hai.
+
 Version number tag se aata hai. Release banne ke ek ghante ke andar purane app me "Version … is here" dikhta hai.
 
 Room ke link seedhe app me khulein, iske liye key ka SHA-256 `.env` me `ANDROID_CERT_SHA256` me daalo:
