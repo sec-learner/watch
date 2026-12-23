@@ -233,7 +233,7 @@ private fun RoomOptions(m: AppModel, account: Boolean, close: () -> Unit) {
 
 @Composable
 fun Toggle(label: String, on: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) =
-	Row(Modifier.fillMaxWidth().toggleable(on, enabled, Role.Switch, change), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+	Row(Modifier.fillMaxWidth().toggleable(on, enabled, Role.Switch, onValueChange = change), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
 		Text(label, Modifier.weight(1f))
 		Switch(on, null, Modifier.padding(vertical = 8.dp), enabled = enabled)
 	}
