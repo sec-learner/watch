@@ -25,6 +25,7 @@ const COPY_VIDEO = ["h264", "hevc", "av1", "vp9"];
 const COPY_AUDIO = ["aac"];
 const PLAYS_AUDIO = [...COPY_AUDIO, "mp3", "opus", "flac"];
 const MAX_MS = 6 * 3_600_000;
+const MAX_SOUNDS = 6;
 
 interface Stream {
 	index: number;
@@ -32,6 +33,7 @@ interface Stream {
 	codec_name?: string;
 	pix_fmt?: string;
 	disposition?: { default?: number; attached_pic?: number };
+	tags?: { language?: string; title?: string };
 }
 
 /** False on a computer without ffmpeg. Only MKV, which some browsers play, is then accepted besides the usual files. */
@@ -43,17 +45,37 @@ export const canConvert: Promise<boolean> = Promise.all([run("ffmpeg", ["-versio
 const tenBit = (v: Stream) => /p1[02]/.test(v.pix_fmt ?? "");
 const canCopy = (v: Stream) => COPY_VIDEO.includes(v.codec_name ?? "") && !(v.codec_name === "h264" && tenBit(v));
 
-function pick(streams: Stream[]): { video?: Stream; sound?: Stream } {
+/** The main sound comes first. */
+function pick(streams: Stream[]): { video?: Stream; sounds: Stream[] } {
 	const sounds = streams.filter(s => s.codec_type === "audio");
+	const main = sounds.find(s => s.disposition?.default) ?? sounds[0];
 	return {
 		video: streams.find(s => s.codec_type === "video" && !s.disposition?.attached_pic),
-		sound: sounds.find(s => s.disposition?.default) ?? sounds[0],
+		sounds: [...sounds].sort((a, b) => Number(b === main) - Number(a === main)).slice(0, MAX_SOUNDS),
 	};
+}
+
+const LANGUAGES = new Intl.DisplayNames(["en"], { type: "language", fallback: "none" });
+const code = (s: Stream) => /^[a-z]{2,3}$/.exec(s.tags?.language?.toLowerCase() ?? "")?.[0].replace(/^(und|mul|zxx|mis)$/, "") || undefined;
+
+/** What people see when they choose a language, such as "Hindi". No two are the same. */
+export function soundNames(sounds: Stream[]): string[] {
+	const names: string[] = [];
+	for (const [i, s] of sounds.entries()) {
+		const c = code(s);
+		// The title goes into a playlist, where a quote or line break would end the name.
+		const title = (s.tags?.title ?? "").replace(/[\u0000-\u001f"]/g, " ").trim().slice(0, 40);
+		const name = (c && LANGUAGES.of(c)) || title || `Audio ${i + 1}`;
+		let unique = name;
+		for (let n = 2; names.includes(unique); n++) unique = `${name} ${n}`;
+		names.push(unique);
+	}
+	return names;
 }
 
 /** Which streams to take and how. */
 export function plan(streams: Stream[]): string[] {
-	const { video, sound } = pick(streams);
+	const { video, sounds } = pick(streams);
 	if (!video) throw new HttpError(422, "That file has no video in it.");
 	return [
 		"-map", `0:${video.index}`,
@@ -64,11 +86,20 @@ export function plan(streams: Stream[]): string[] {
 				"-vf", "yadif=deint=interlaced,scale=trunc(min(1280\\,iw)/2)*2:-2"]),
 		// Apple players only accept HEVC under this name.
 		...(video.codec_name === "hevc" ? ["-tag:v", "hvc1"] : []),
-		...(sound
-			? ["-map", `0:${sound.index}`, ...(COPY_AUDIO.includes(sound.codec_name ?? "") ? ["-c:a", "copy", "-bsf:a", "aac_adtstoasc"] : ["-c:a", "aac", "-ac", "2", "-b:a", "160k"])]
-			: []),
+		...sounds.flatMap((s, i) => [
+			"-map", `0:${s.index}`,
+			...(COPY_AUDIO.includes(s.codec_name ?? "")
+				? [`-c:a:${i}`, "copy", `-bsf:a:${i}`, "aac_adtstoasc"]
+				: [`-c:a:${i}`, "aac", `-ac:a:${i}`, "2", `-b:a:${i}`, "160k"]),
+		]),
 	];
 }
+
+/** Several languages: each gets its own file, and everyone downloads only the one they listen to. */
+const languages = (sounds: Stream[]): string[] => [
+	"-var_stream_map",
+	["v:0,agroup:a", ...sounds.map((s, i) => `a:${i},agroup:a${code(s) ? `,language:${code(s)}` : ""}${i ? "" : ",default:yes"}`)].join(" "),
+];
 
 async function probe(file: string, ext: string): Promise<{ streams?: Stream[]; format?: { duration?: string } }> {
 	const { stdout } = await run("ffprobe", ["-v", "error", ...input(ext), "-show_streams", "-show_format", "-of", "json", file], {
@@ -83,8 +114,9 @@ export async function needsConversion(file: string, ext: string): Promise<boolea
 	if (READERS[ext]) return true;
 	if (!MAYBE[ext]) return false;
 	try {
-		const { video, sound } = pick((await probe(file, ext)).streams ?? []);
-		return !!video && (!canCopy(video) || (!!sound && !PLAYS_AUDIO.includes(sound.codec_name ?? "")));
+		const { video, sounds } = pick((await probe(file, ext)).streams ?? []);
+		// Browsers cannot switch between the languages inside an MP4, only between those of a stream.
+		return !!video && (!canCopy(video) || sounds.length > 1 || sounds.some(s => !PLAYS_AUDIO.includes(s.codec_name ?? "")));
 	} catch {
 		return false;
 	}
@@ -112,7 +144,34 @@ const listed = async (playlist: string): Promise<number> => {
 	return [...text.matchAll(/#EXTINF:([\d.]+)/g)].reduce((n, m) => n + Number(m[1]), 0);
 };
 
-/** Writes `<to>.m3u8` and `<to>.m4s`. */
+/** Writes a picture from the video to `<to>.jpg`. False when there is none to take. */
+export async function thumbnail(from: string, ext: string, to: string): Promise<boolean> {
+	// Converted videos are MP4 inside.
+	const reader = ext === "webm" ? "matroska" : ext === "m4s" ? "mov" : (READERS[ext] ?? MAYBE[ext]);
+	if (!reader || !(await canConvert)) return false;
+	const open = ["-protocol_whitelist", "file", "-f", reader];
+	try {
+		const { stdout } = await run("ffprobe", ["-v", "error", ...open, "-show_entries", "format=duration", "-of", "csv=p=0", from], { timeout: 60_000 });
+		// Not from the very start, which is often black.
+		const at = (Number(stdout) || 0) * 0.1;
+		await run(
+			"nice",
+			["-n", "15", "ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", String(at), "-threads", "1", ...open, "-i", from,
+				"-map", "0:V:0", "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5", "-f", "mjpeg", `${to}.jpg`],
+			{ timeout: 30_000, killSignal: "SIGKILL" },
+		);
+		if ((await fsp.stat(`${to}.jpg`)).size > 0) return true;
+	} catch {
+		// Damaged, or only sound.
+	}
+	await fsp.rm(`${to}.jpg`, { force: true });
+	return false;
+}
+
+/**
+ * Writes `<to>.m3u8` and `<to>.m4s`. With several languages `<to>.m3u8` lists them,
+ * and the video and each language are in `<to>_0`, `<to>_1` and so on.
+ */
 export async function toStream(from: string, ext: string, to: string, progress: (p: Progress) => void, started: (p: ChildProcess) => void): Promise<void> {
 	const { size } = await fsp.stat(from);
 	const disk = await fsp.statfs(path.dirname(to));
@@ -124,13 +183,30 @@ export async function toStream(from: string, ext: string, to: string, progress: 
 	const streams = plan(info.streams ?? []);
 	const length = Number(info.format?.duration) || 0;
 	const begin = Date.now();
+	const { sounds } = pick(info.streams ?? []);
+	const many = sounds.length > 1;
+	const out = many ? `${to}_%v` : to;
+	const parts = many ? [0, ...sounds.map((_, i) => i + 1)].map(i => `${to}_${i}.m3u8`) : [`${to}.m3u8`];
+	const ready = async () => Math.min(...(await Promise.all(parts.map(listed))));
+
+	// ffmpeg calls the languages audio_1, audio_2. People should read their real names.
+	const names = soundNames(sounds);
+	let named = !many;
+	const name = async () => {
+		const text = named ? "" : await fsp.readFile(`${to}_list.m3u8`, "utf8").catch(() => "");
+		if (!text.includes("#EXT-X-STREAM-INF")) return;
+		named = true;
+		await fsp.writeFile(`${to}.m3u8`, text.replace(/NAME="audio_(\d+)"/g, (_, n) => `NAME="${names[Number(n) - 1]}"`));
+	};
 
 	await new Promise<void>((resolve, reject) => {
 		const p = spawn(
 			"nice",
 			["-n", "15", "ffmpeg", "-nostdin", "-v", "error", "-y", "-progress", "pipe:1", "-fflags", "+genpts", ...input(ext), "-i", from, ...streams,
 				"-map_metadata", "-1", "-map_chapters", "-1", "-f", "hls", "-hls_time", "6", "-hls_list_size", "0",
-				"-hls_playlist_type", "event", "-hls_segment_type", "fmp4", "-hls_flags", "single_file", "-hls_segment_filename", `${to}.m4s`, `${to}.m3u8`],
+				"-hls_playlist_type", "event", "-hls_segment_type", "fmp4", "-hls_flags", "single_file", 
+				...(many ? ["-master_pl_name", `${path.basename(to)}_list.m3u8`, ...languages(sounds)] : []),
+				"-hls_segment_filename", `${out}.m4s`, `${out}.m3u8`],
 			{ stdio: ["ignore", "pipe", "pipe"], timeout: MAX_MS, killSignal: "SIGKILL" },
 		);
 		started(p);
@@ -138,12 +214,13 @@ export async function toStream(from: string, ext: string, to: string, progress: 
 		p.stderr.on("data", d => (errors = (errors + d).slice(-500)));
 		// ffmpeg reports twice a second.
 		p.stdout.on("data", async () => {
-			const ready = await listed(`${to}.m3u8`);
-			progress({ ready, length, speed: ready / ((Date.now() - begin) / 1000) });
+			await name();
+			const done = named ? await ready() : 0;
+			progress({ ready: done, length, speed: done / ((Date.now() - begin) / 1000) });
 		});
 		p.on("error", reject);
 		p.on("close", code => {
-			if (code === 0) return resolve();
+			if (code === 0) return resolve(name());
 			console.error("conversion failed:", code, errors);
 			reject(new HttpError(422, "That video could not be converted. Convert it to MP4 and upload that."));
 		});

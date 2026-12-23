@@ -8,7 +8,7 @@ import type { Readable } from "node:stream";
 import type { Upload, UploadState } from "../../shared/protocol.ts";
 import { cleanText, type Session } from "./auth.ts";
 import { config } from "./config.ts";
-import { CONVERTED, canConvert, enough, headStart, needsConversion, type Progress, toStream } from "./convert.ts";
+import { CONVERTED, canConvert, enough, headStart, needsConversion, type Progress, thumbnail, toStream } from "./convert.ts";
 import { db } from "./db.ts";
 import { HttpError } from "./errors.ts";
 import { isOwnMedia } from "./media.ts";
@@ -23,6 +23,8 @@ interface Row {
 	done: number;
 	created: number;
 	expires: number | null;
+	/** 0 not made yet, 1 there, 2 not possible. */
+	thumb: number;
 }
 
 const q = {
@@ -34,6 +36,8 @@ const q = {
 	waiting: db.prepare("SELECT * FROM uploads WHERE done = 2 ORDER BY created"),
 	mine: db.prepare("SELECT * FROM uploads WHERE uid = ? AND done = 1 AND ext != 'vtt' ORDER BY created DESC"),
 	drop: db.prepare("DELETE FROM uploads WHERE id = ?"),
+	thumb: db.prepare("UPDATE uploads SET thumb = ? WHERE id = ?"),
+	noThumb: db.prepare("SELECT * FROM uploads WHERE thumb = 0 AND done = 1 AND ext != 'vtt'"),
 	old: db.prepare("SELECT * FROM uploads WHERE expires < ?"),
 	used: db.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM uploads WHERE uid = ?"),
 	total: db.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM uploads"),
@@ -47,13 +51,15 @@ const finalPath = (r: Row) => path.join(config.mediaDir, `${r.id}.${r.ext}`);
 const streamPath = (r: Row) => path.join(config.mediaDir, r.id);
 const busy = new Set<string>();
 
+const mediaUrl = (file: string) => `${config.mediaBase || config.publicUrl}/media/${file}`;
 const toUpload = (r: Row): Upload => ({
 	id: r.id,
 	name: r.name,
 	size: r.size,
-	url: `${config.mediaBase || config.publicUrl}/media/${r.id}.${r.ext}`,
+	url: mediaUrl(`${r.id}.${r.ext}`),
 	created: r.created,
 	expires: r.expires,
+	thumb: r.thumb === 1 ? mediaUrl(`${r.id}.jpg`) : undefined,
 });
 
 function mine(s: Session, id: string): Row {
@@ -108,6 +114,28 @@ async function state(r: Row): Promise<UploadState> {
 	return { offset: (await fsp.stat(partPath(r))).size };
 }
 
+/** The picture of one of our own videos. */
+export function thumbOf(url: string): string | undefined {
+	const id = isOwnMedia(url) && /\/([0-9a-f-]{24,36})\.\w+$/.exec(url)?.[1];
+	const r = id ? (q.get.get(id) as unknown as Row | undefined) : undefined;
+	return r && toUpload(r).thumb;
+}
+
+/** Takes a picture out of a video that has arrived. */
+async function makeThumb(r: Row): Promise<void> {
+	const converted = r.ext === "m3u8";
+	const file = [`${streamPath(r)}_0.m4s`, `${streamPath(r)}.m4s`].find(f => fs.existsSync(f));
+	const made = await thumbnail(converted ? (file ?? "") : finalPath(r), converted ? "m4s" : r.ext, streamPath(r));
+	q.thumb.run(made ? 1 : 2, r.id);
+	// Deleted meanwhile: nothing would ever remove the picture.
+	if (made && !q.get.get(r.id)) await fsp.rm(`${streamPath(r)}.jpg`, { force: true });
+}
+
+/** For videos that were uploaded before there were pictures. */
+export async function missingThumbs(): Promise<void> {
+	for (const r of q.noThumb.all() as unknown as Row[]) await makeThumb(r);
+}
+
 /** How far the conversion of one of our own videos is. Null when it is complete, or not ours. */
 export function converting(url: string): Progress | null {
 	const id = isOwnMedia(url) && /\/([0-9a-f]{24})\.m3u8$/.exec(url)?.[1];
@@ -129,12 +157,14 @@ async function convertWaiting(): Promise<void> {
 		const from = finalPath(r);
 		const to = streamPath(r);
 		try {
+			await makeThumb(r);
 			await toStream(from, r.ext, to, p => progress.set(r.id, p), p => {
 				if (current) current.process = p;
 				if (cancelled.has(r.id)) p.kill("SIGKILL");
 			});
 			if (cancelled.has(r.id)) throw new Error("cancelled");
-			const { size } = await fsp.stat(`${to}.m4s`);
+			const videos = (await filesOf(r)).filter(f => f.endsWith(".m4s"));
+			const size = (await Promise.all(videos.map(f => fsp.stat(f)))).reduce((n, s) => n + s.size, 0);
 			q.converted.run(size, keepUntil(r.uid), r.id);
 			await fsp.rm(from, { force: true });
 		} catch (e) {
@@ -197,8 +227,9 @@ export async function append(
 			resumeConversions();
 			return { offset: r.size, converting: 0 };
 		}
+		await makeThumb(r);
 		q.done.run(s.user_id ? null : Date.now() + config.guestUploadHours * HOUR, id);
-		return { offset: r.size, upload: toUpload({ ...r, done: 1 }) };
+		return { offset: r.size, upload: toUpload(q.get.get(id) as unknown as Row) };
 	} finally {
 		busy.delete(id);
 	}
@@ -239,9 +270,12 @@ export async function subtitles(s: Session, text: string): Promise<{ url: string
 
 export const library = (s: Session): Upload[] => (q.mine.all(s.uid) as unknown as Row[]).map(toUpload);
 
+/** The video, its picture and, once converted, the files of every language. */
+const filesOf = async (r: Row): Promise<string[]> =>
+	(await fsp.readdir(config.mediaDir)).filter(f => f.startsWith(r.id)).map(f => path.join(config.mediaDir, f));
+
 async function erase(r: Row): Promise<void> {
-	const files = [partPath(r), finalPath(r), `${streamPath(r)}.m3u8`, `${streamPath(r)}.m4s`];
-	await Promise.all(files.map(f => fsp.rm(f, { force: true })));
+	await Promise.all((await filesOf(r)).map(f => fsp.rm(f, { force: true })));
 	q.drop.run(r.id);
 }
 

@@ -303,3 +303,123 @@ test("import from the previous site: old passwords, rooms and videos", async () 
 	const r = await fetch(`${base}/room/Movie-Night`, { redirect: "manual" });
 	assert.equal(r.headers.get("location"), "/r/movie-night");
 });
+
+test("chat: replies, typing, and messages survive a restart", async () => {
+	const { flush } = await import("../src/hub.ts");
+	const { db } = await import("../src/db.ts");
+	const ta = await guest("A");
+	const id = await newRoom(ta);
+	const a = new Client(ta, id);
+	await a.take("welcome");
+	const b = new Client(await guest("B"), id);
+	const wb = await b.take("welcome");
+	b.send({ t: "typing" });
+	assert.equal((await a.take("typing")).name, "B");
+	b.send({ t: "chat", text: "which film?" });
+	const { line } = await a.take("chat", m => m.line.uid === wb.uid);
+	a.send({ t: "chat", text: "the new one", reply: line.id });
+	assert.deepEqual((await b.take("chat", m => m.line.text === "the new one")).line.reply, { name: "B", text: "which film?" });
+	a.send({ t: "chat", text: "lost", reply: "unknown" });
+	assert.equal((await b.take("chat", m => m.line.text === "lost")).line.reply, undefined);
+	flush();
+	const saved = () => db.prepare("SELECT lines FROM chats WHERE room = ?").get(id) as { lines: string } | undefined;
+	assert.deepEqual(JSON.parse(saved()!.lines).map((l: any) => l.text), ["which film?", "the new one", "lost"]);
+	assert.equal((await call("DELETE", `/api/rooms/${id}`, ta)).status, 200);
+	assert.equal(saved(), undefined, "chat is deleted with its room");
+});
+
+test("ready check over the wire", async () => {
+	const ta = await guest("A");
+	const id = await newRoom(ta);
+	const a = new Client(ta, id);
+	const wa = await a.take("welcome");
+	const b = new Client(await guest("B"), id);
+	const wb = await b.take("welcome");
+	a.send({ t: "add", items: [yt] });
+	await b.take("room", m => m.room.play.playing);
+	b.send({ t: "ready", act: "ask" });
+	const asked = await a.take("room", m => !!m.room.ready);
+	assert.deepEqual([asked.room.ready?.by, asked.room.ready?.uids, asked.room.play.playing], ["B", [wb.uid], false]);
+	a.send({ t: "ready", act: "yes" });
+	const go = await b.take("room", m => !!m.room.ready?.at);
+	assert.deepEqual(go.room.ready?.uids, [wb.uid, wa.uid]);
+	a.send({ t: "ready", act: "cancel" });
+	await b.take("room", m => !m.room.ready && !m.room.play.playing);
+	a.ws.close();
+	b.ws.close();
+});
+
+test("email for resets needs the password", async () => {
+	const { changeEmail, startReset } = await import("../src/auth.ts");
+	const { register } = await import("../src/auth.ts");
+	const s = findSession(await register({ name: "Mailer", password: "password1" }))!;
+	assert.equal(startReset("m@x.test"), null);
+	await assert.rejects(changeEmail(s, "wrong", "m@x.test"), /password is wrong/);
+	await assert.rejects(changeEmail(s, "password1", "nonsense"), /looks wrong/);
+	await changeEmail(s, "password1", "m@x.test");
+	assert.equal(startReset("m@x.test")?.to, "m@x.test");
+});
+
+async function put(t: string, name: string, file: string) {
+	const data = fs.readFileSync(file);
+	const { id } = await startUpload(findSession(t)!, { name, size: data.length });
+	let r = await call("PUT", `/api/uploads/${id}?offset=0`, t, data, "application/octet-stream");
+	for (let i = 0; i < 300 && r.status === 200 && !r.body.upload; i++) {
+		await new Promise(f => setTimeout(f, 100));
+		r = await call("GET", `/api/uploads/${id}`, t);
+	}
+	assert.equal(r.status, 200, r.body?.error);
+	// The first part can be watched early; wait for all of it.
+	for (let i = 0; i < 300 && (await call("GET", `/api/uploads/${id}`, t)).body.converting !== undefined; i++) await new Promise(f => setTimeout(f, 100));
+	return { id, upload: r.body.upload };
+}
+
+test("several languages and a picture", { skip: noFfmpeg, timeout: 120_000 }, async () => {
+	const t = await guest("L");
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "watch-sounds-"));
+	const media = path.join(process.env.DATA_DIR!, "media");
+	const src = path.join(dir, "two.mkv");
+	ff(["-f", "lavfi", "-i", "testsrc=s=322x180:r=12:d=8", "-f", "lavfi", "-i", "sine=300:d=8", "-f", "lavfi", "-i", "sine=900:d=8",
+		"-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-preset", "ultrafast", "-g", "24", "-pix_fmt", "yuv420p", "-c:a:0", "ac3", "-c:a:1", "aac",
+		"-metadata:s:a:0", "language=hin", "-metadata:s:a:1", "language=eng", "-disposition:a:0", "0", "-disposition:a:1", "default", src]);
+	const mp4 = path.join(dir, "two.mp4");
+	ff(["-i", src, "-map", "0", "-c", "copy", mp4]);
+	for (const [name, file] of [["two.mkv", src], ["two.mp4", mp4]]) {
+		const { id, upload } = await put(t, name, file);
+		assert.ok(upload.url.endsWith(`/media/${id}.m3u8`), name);
+		const list = await (await fetch(`${base}/media/${id}.m3u8`)).text();
+		// The file says that English is the main sound.
+		assert.match(list, /NAME="English",DEFAULT=YES,LANGUAGE="eng",URI="[0-9a-f]+_1\.m3u8"/, name);
+		assert.match(list, /NAME="Hindi",DEFAULT=NO,LANGUAGE="hin",URI="[0-9a-f]+_2\.m3u8"/, name);
+		for (const n of [0, 1, 2]) {
+			assert.match(await (await fetch(`${base}/media/${id}_${n}.m3u8`)).text(), /#EXT-X-ENDLIST/);
+			const codec = execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", path.join(media, `${id}_${n}.m4s`)]).toString().trim();
+			assert.equal(codec, n ? "aac" : "h264");
+		}
+		const pic = await fetch(`${base}/media/${id}.jpg`);
+		assert.equal(pic.headers.get("content-type"), "image/jpeg");
+		assert.ok(upload.thumb.endsWith(`/media/${id}.jpg`));
+		const size = fs.readdirSync(media).filter(f => f.startsWith(id) && f.endsWith(".m4s")).reduce((n, f) => n + fs.statSync(path.join(media, f)).size, 0);
+		assert.equal((await call("GET", `/api/uploads/${id}`, t)).body.upload.size, size);
+		assert.equal((await call("DELETE", `/api/uploads/${id}`, t)).status, 200);
+		assert.deepEqual(fs.readdirSync(media).filter(f => f.startsWith(id)), [], "nothing is left behind");
+	}
+	// A plain MP4 stays as it is, and gets a picture too. The queue shows it even when the app does not send it.
+	const plain = path.join(dir, "plain.mp4");
+	ff(["-i", src, "-map", "0:v", "-c", "copy", plain]);
+	const { id, upload } = await put(t, "plain.mp4", plain);
+	assert.ok(upload.url.endsWith(".mp4") && upload.thumb);
+	const room = await newRoom(t);
+	const c = new Client(t, room);
+	await c.take("welcome");
+	c.send({ t: "add", items: [{ kind: "file", ref: upload.url, title: "x" }] });
+	assert.equal((await c.take("room", m => !!m.room.current)).room.current?.thumb, upload.thumb);
+	c.ws.close();
+	// Videos from before there were pictures.
+	const { db } = await import("../src/db.ts");
+	const { missingThumbs } = await import("../src/uploads.ts");
+	db.prepare("UPDATE uploads SET thumb = 0 WHERE id = ?").run(id);
+	fs.rmSync(path.join(media, `${id}.jpg`));
+	await missingThumbs();
+	assert.ok(fs.existsSync(path.join(media, `${id}.jpg`)));
+});

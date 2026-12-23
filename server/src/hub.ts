@@ -9,12 +9,14 @@ import { db } from "./db.ts";
 import { HttpError } from "./errors.ts";
 import { allow } from "./limits.ts";
 import { cleanMedia, isOwnMedia } from "./media.ts";
-import { converting } from "./uploads.ts";
+import { converting, thumbOf } from "./uploads.ts";
 import { Room, type Saved } from "./room.ts";
 
 const EMPTY_TTL = 30 * 60_000;
 const BAN_MS = 10 * 60_000;
 const MAX_MEMBERS = 100;
+/** Messages kept per room. */
+const KEEP_CHAT = 100;
 
 interface Conn {
 	cid: string;
@@ -33,6 +35,7 @@ interface Live {
 	bans: Map<string, number>;
 	emptySince: number;
 	dirty: boolean;
+	chatDirty: boolean;
 	queued: boolean;
 }
 
@@ -43,6 +46,8 @@ const q = {
 		 ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated = excluded.updated`,
 	),
 	drop: db.prepare("DELETE FROM rooms WHERE id = ?"),
+	getChat: db.prepare("SELECT lines FROM chats WHERE room = ?"),
+	putChat: db.prepare("INSERT INTO chats (room, lines) VALUES (?, ?) ON CONFLICT(room) DO UPDATE SET lines = excluded.lines"),
 	mine: db.prepare("SELECT data FROM rooms WHERE owner = ? AND permanent = 1 ORDER BY updated DESC"),
 	publicRooms: db.prepare(
 		`SELECT data FROM rooms WHERE permanent = 1 AND json_extract(data, '$.visibility') = 'public'
@@ -58,16 +63,21 @@ function save(l: Live): void {
 	l.dirty = false;
 	const s = l.room.s;
 	q.put.run(s.id, s.owner, s.permanent ? 1 : 0, JSON.stringify(s), Date.now());
+	if (!l.chatDirty) return;
+	l.chatDirty = false;
+	// "X joined" and the like only matter to those who are there.
+	q.putChat.run(s.id, JSON.stringify(l.chat.filter(c => c.uid).slice(-KEEP_CHAT)));
 }
 
 function mount(saved: Saved): Live {
 	const live: Live = {
 		room: new Room(saved, () => changed(live), converting),
 		conns: new Map(),
-		chat: [],
+		chat: JSON.parse((q.getChat.get(saved.id) as { lines: string } | undefined)?.lines ?? "[]"),
 		bans: new Map(),
 		emptySince: Date.now(),
 		dirty: false,
+		chatDirty: false,
 		queued: false,
 	};
 	rooms.set(saved.id, live);
@@ -185,7 +195,8 @@ const sendMembers = (l: Live) => broadcast(l, { t: "members", members: members(l
 function pushChat(l: Live, line: Omit<ChatLine, "id" | "at">): void {
 	const full = { ...line, id: rid(), at: Date.now() };
 	l.chat.push(full);
-	if (l.chat.length > 100) l.chat.shift();
+	if (l.chat.length > KEEP_CHAT * 2) l.chat.shift();
+	if (line.uid) l.chatDirty = true;
 	broadcast(l, { t: "chat", line: full });
 }
 const note = (l: Live, text: string) => pushChat(l, { text });
@@ -345,7 +356,10 @@ async function handle(c: Conn, m: ClientMsg): Promise<void> {
 		case "add": {
 			need("add");
 			const items = (Array.isArray(m.items) ? m.items : []).slice(0, 100).flatMap(i => cleanMedia(i) ?? []);
-			for (const i of items) i.duration ??= converting(i.ref)?.length || undefined;
+			for (const i of items) {
+				i.duration ??= converting(i.ref)?.length || undefined;
+				i.thumb ??= thumbOf(i.ref);
+			}
 			if (!items.length) throw new HttpError(400, "That video cannot be added.");
 			const n = room.add(items, name, m.next === true);
 			if (!n) throw new HttpError(400, "The queue is full.");
@@ -402,9 +416,24 @@ async function handle(c: Conn, m: ClientMsg): Promise<void> {
 			const text = cleanText(m.text, 500);
 			if (!text) break;
 			if (!allow(`chat:${uid}`, 8, 60)) return fail(c.ws, "rate", "You are sending messages too fast.");
-			pushChat(l, { uid, name, text });
+			const to = l.chat.find(x => x.uid && x.id === m.reply);
+			pushChat(l, { uid, name, text, reply: to && { name: to.name!, text: to.text.slice(0, 120) } });
 			break;
 		}
+		case "typing":
+			if (room.can(roleOf(c), "chat") && allow(`typing:${uid}`, 5, 60))
+				for (const x of l.conns.values()) if (x.session.uid !== uid) send(x.ws, { t: "typing", uid, name });
+			break;
+		case "ready":
+			if (m.act === "yes" || m.act === "no") {
+				room.setReady(uid, m.act === "yes");
+				break;
+			}
+			need("playback");
+			if (m.act === "ask") room.askReady(name, uid);
+			else if (m.act === "go") room.checkReady(true);
+			else room.endReady();
+			break;
 		case "react":
 			need("chat");
 			if (REACTIONS.includes(m.emoji) && allow(`react:${uid}`, 10, 120))
@@ -484,7 +513,7 @@ async function handle(c: Conn, m: ClientMsg): Promise<void> {
 // ---- housekeeping ----
 
 export function flush(): void {
-	for (const l of rooms.values()) if (l.dirty) save(l);
+	for (const l of rooms.values()) if (l.dirty || l.chatDirty) save(l);
 }
 
 setInterval(flush, 5000).unref();
@@ -494,11 +523,15 @@ setInterval(() => {
 		for (const [u, until] of l.bans) if (until < now) l.bans.delete(u);
 		if (l.conns.size || now - l.emptySince < EMPTY_TTL) continue;
 		if (l.room.s.permanent) {
-			if (l.dirty) save(l);
+			if (l.dirty || l.chatDirty) save(l);
 		} else q.drop.run(l.room.s.id);
 		drop(l);
 	}
 	q.stale.run(now - 24 * 3_600_000);
 	// Rooms still open must survive the cleanup above.
-	for (const l of rooms.values()) if (!l.room.s.permanent && l.conns.size) save(l);
+	for (const l of rooms.values())
+		if (!l.room.s.permanent && l.conns.size) {
+			l.chatDirty = true;
+			save(l);
+		}
 }, 60_000).unref();

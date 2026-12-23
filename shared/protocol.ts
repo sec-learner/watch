@@ -66,6 +66,17 @@ export interface RoomState {
 	queue: QueueItem[];
 	skipVotes: string[];
 	skipNeeded: number;
+	/** Set while the room waits for everyone to say that they are ready. */
+	ready?: ReadyCheck;
+}
+
+export interface ReadyCheck {
+	/** Who asked. */
+	by: string;
+	/** The people who are ready. */
+	uids: string[];
+	/** Server time (ms) at which the video starts. Set once the countdown runs. */
+	at?: number;
 }
 
 export interface CallState {
@@ -94,6 +105,8 @@ export interface ChatLine {
 	uid?: string;
 	name?: string;
 	text: string;
+	/** The message this one answers. */
+	reply?: { name: string; text: string };
 }
 
 export interface SettingsPatch {
@@ -125,7 +138,11 @@ export type ClientMsg =
 	| { t: "ended"; id: string }
 	| { t: "duration"; id: string; seconds: number }
 	| { t: "subs"; url: string }
-	| { t: "chat"; text: string }
+	/** `reply` is the id of an earlier message. */
+	| { t: "chat"; text: string; reply?: string }
+	| { t: "typing" }
+	/** `ask` starts a ready check, `go` starts the countdown without waiting for the rest. */
+	| { t: "ready"; act: "ask" | "yes" | "no" | "go" | "cancel" }
 	| { t: "react"; emoji: string }
 	| { t: "status"; status: MemberStatus }
 	| { t: "settings"; patch: SettingsPatch }
@@ -150,6 +167,7 @@ export type ServerMsg =
 	| { t: "room"; room: RoomState }
 	| { t: "members"; members: Member[] }
 	| { t: "chat"; line: ChatLine }
+	| { t: "typing"; uid: string; name: string }
 	| { t: "react"; emoji: string; name: string }
 	/** Sent to someone who just joined the call: the people they must send an offer to. */
 	| { t: "callPeers"; peers: string[] }
@@ -197,6 +215,8 @@ export interface Upload {
 	url: string;
 	created: number;
 	expires: number | null;
+	/** A picture from the video. */
+	thumb?: string;
 }
 
 /** `converting` (0 to 1) is how close another format is to being watchable. `upload` is there once it can be played. */
@@ -212,6 +232,8 @@ export interface ServerInfo {
 	uploadBase: string;
 	maxUpload: number;
 	chunk: number;
+	/** The newest Android app that can be downloaded. */
+	app?: { version: string; url: string };
 }
 
 /** Where playback is right now, in seconds. */

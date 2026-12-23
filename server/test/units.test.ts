@@ -1,4 +1,4 @@
-import { enough } from "../src/convert.ts";
+import { enough, soundNames } from "../src/convert.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -185,4 +185,63 @@ test("slow conversions need a longer head start", () => {
 	assert.equal(enough({ ready: 31, length: 7200, speed: 10 }, 0), true);
 	assert.equal(enough({ ready: 1000, length: 7200, speed: 0.5 }, 0), false);
 	assert.equal(enough({ ready: 4400, length: 7200, speed: 0.5 }, 0), true);
+});
+
+test("ready check: waits for everyone, then counts down and plays", t => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+	const r = makeRoom(["a", "b", "c"]);
+	assert.throws(() => r.askReady("A", "a"), /Add a video first/);
+	r.add([vid(1, 100)], "A", false);
+	r.askReady("A", "a");
+	assert.equal(r.state().play.playing, false);
+	r.setReady("b", true);
+	r.setReady("b", false);
+	r.setReady("b", true);
+	assert.equal(r.state().ready?.at, undefined);
+	// The last one missing leaves: nobody waits for them.
+	r.setPresent(["a", "b"]);
+	assert.equal(r.state().ready?.at, 1_003_000);
+	t.mock.timers.tick(3000);
+	assert.equal(r.state().ready, undefined);
+	assert.equal(r.state().play.playing, true);
+	r.setPresent(["a", "b"]);
+	r.askReady("B", "b");
+	r.checkReady(true);
+	r.pause();
+	t.mock.timers.tick(5000);
+	assert.equal(r.state().play.playing, false, "pause stops the countdown");
+	r.askReady("B", "b");
+	r.play();
+	assert.equal(r.state().ready, undefined, "play does not wait any longer");
+	r.stop();
+});
+
+test("names of the sounds in a file", () => {
+	const s = (language?: string, title?: string) => ({ index: 0, codec_type: "audio", tags: { language, title } });
+	assert.deepEqual(soundNames([s("hin", "DDP5.1 x"), s("eng"), s("eng"), s("und", 'Di"rector\n'), s()]), ["Hindi", "English", "English 2", "Di rector", "Audio 5"]);
+});
+
+test("a daily backup can be opened, and only a week is kept", async () => {
+	const { dailyBackup } = await import("../src/backup.ts");
+	const { config } = await import("../src/config.ts");
+	const { register } = await import("../src/auth.ts");
+	await register({ name: "Backed up", password: "password1" });
+	for (let d = 1; d <= 9; d++) assert.ok(await dailyBackup(new Date(Date.UTC(2030, 0, d))));
+	assert.equal(await dailyBackup(new Date(Date.UTC(2030, 0, 9))), null, "once a day");
+	const files = fs.readdirSync(config.backupDir).sort();
+	assert.equal(files.length, 7);
+	assert.equal(files[0], "watch-2030-01-03.db");
+	const { DatabaseSync } = await import("node:sqlite");
+	const copy = new DatabaseSync(path.join(config.backupDir, files[6]), { readOnly: true });
+	assert.equal((copy.prepare("SELECT name FROM users").get() as any).name, "Backed up");
+	copy.close();
+});
+
+test("the newest app is read from a release", async () => {
+	const { readRelease } = await import("../src/release.ts");
+	const asset = { name: "equzex-watch.apk", browser_download_url: "https://github.com/x/y/releases/download/v1.2.0/equzex-watch.apk" };
+	assert.deepEqual(readRelease({ tag_name: "v1.2.0", assets: [{ name: "notes.txt" }, asset] }), { version: "1.2.0", url: asset.browser_download_url });
+	assert.equal(readRelease({ tag_name: "v1.2.0", assets: [] }), undefined);
+	assert.equal(readRelease({ tag_name: "beta", assets: [asset] }), undefined);
+	assert.equal(readRelease({ tag_name: "v1.2.0", assets: [{ ...asset, browser_download_url: "javascript:1.apk" }] }), undefined);
 });

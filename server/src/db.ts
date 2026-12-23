@@ -55,6 +55,12 @@ const migrations = [
 		old_id INTEGER PRIMARY KEY,
 		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
 	);`,
+	// thumb: 0 not made yet, 1 there, 2 not possible.
+	`ALTER TABLE uploads ADD COLUMN thumb INTEGER NOT NULL DEFAULT 0;
+	CREATE TABLE chats (
+		room TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+		lines TEXT NOT NULL
+	);`,
 ];
 
 const { user_version } = db.prepare("PRAGMA user_version").get() as { user_version: number };

@@ -39,6 +39,7 @@ const q = {
 	userByLogin: db.prepare("SELECT * FROM users WHERE name = ? OR email = ?"),
 	newUser: db.prepare("INSERT INTO users (name, email, pass, created) VALUES (?, ?, ?, ?)"),
 	setPass: db.prepare("UPDATE users SET pass = ? WHERE id = ?"),
+	setEmail: db.prepare("UPDATE users SET email = ? WHERE id = ?"),
 	setName: db.prepare("UPDATE users SET name = ? WHERE id = ?"),
 	newReset: db.prepare("INSERT INTO resets (hash, user_id, expires) VALUES (?, ?, ?)"),
 	reset: db.prepare("SELECT * FROM resets WHERE hash = ? AND expires > ?"),
@@ -123,11 +124,16 @@ function isUnique(e: unknown): boolean {
 	return e instanceof Error && e.message.includes("UNIQUE");
 }
 
+function validEmail(v: unknown): string | null {
+	const email = cleanText(v, 200) || null;
+	if (email && !/^\S+@\S+\.\S+$/.test(email)) throw new HttpError(400, "That email address looks wrong.");
+	return email;
+}
+
 export async function register(body: { name?: unknown; email?: unknown; password?: unknown }): Promise<string> {
 	const name = validName(body.name);
 	if (name.includes("@")) throw new HttpError(400, "Name cannot contain @.");
-	const email = cleanText(body.email, 200) || null;
-	if (email && !/^\S+@\S+\.\S+$/.test(email)) throw new HttpError(400, "That email address looks wrong.");
+	const email = validEmail(body.email);
 	const pass = await hashPassword(validPassword(body.password));
 	try {
 		const r = q.newUser.run(name, email, pass, Date.now());
@@ -177,6 +183,23 @@ export async function changePassword(s: Session, current: unknown, next: unknown
 	q.setPass.run(await hashPassword(pass), u.id);
 	q.dropUser.run(u.id);
 	return newUserSession(u);
+}
+
+/** Whoever controls the email can take over the account, so this needs the password. */
+export async function changeEmail(s: Session, current: unknown, next: unknown): Promise<void> {
+	if (!s.user_id) throw new HttpError(401, "Sign in first.");
+	const email = validEmail(next);
+	const u = q.userById.get(s.user_id) as unknown as User;
+	if (!(await checkPassword(String(current ?? "").slice(0, 200), u.pass)))
+		throw new HttpError(401, "Current password is wrong.");
+	try {
+		q.setEmail.run(email, u.id);
+	} catch (e) {
+		if (isUnique(e)) throw new HttpError(409, "That email is already used by another account.");
+		throw e;
+	}
+	// Links that were sent to the old address stop working.
+	q.dropResets.run(u.id, Date.now());
 }
 
 export function startReset(email: unknown): { to: string; token: string } | null {

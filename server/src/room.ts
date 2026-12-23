@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import {
 	type Action, type Media, type Perms, type Playback, type QueueItem, type QueueMode, type Role,
-	type RoomState, type SettingsPatch, type Visibility, DEFAULT_PERMS, MAX_QUEUE, positionAt,
+	type ReadyCheck, type RoomState, type SettingsPatch, type Visibility, DEFAULT_PERMS, MAX_QUEUE, positionAt,
 } from "../../shared/protocol.ts";
 import { cleanText } from "./auth.ts";
 import { enough, type Progress } from "./convert.ts";
@@ -27,6 +27,7 @@ export interface Saved {
 const MODES: QueueMode[] = ["queue", "vote", "loop", "repeat"];
 /** Players learn about new parts some seconds late, so rooms stay this far behind a running conversion. */
 const BEHIND = 15;
+const COUNTDOWN = 3000;
 const newId = () => crypto.randomBytes(6).toString("base64url");
 
 export function blankRoom(id: string, owner: string, title: string, visibility: Visibility, permanent: boolean): Saved {
@@ -50,6 +51,8 @@ export class Room {
 	private endedVotes = new Set<string>();
 	/** Distinct people present, kept up to date by the hub. */
 	present = new Set<string>();
+	ready: ReadyCheck | undefined;
+	private readyTimer: NodeJS.Timeout | undefined;
 	private timer: NodeJS.Timeout | undefined;
 	private changed: () => void;
 	private converting: (ref: string) => Progress | null;
@@ -64,7 +67,7 @@ export class Room {
 
 	state(): RoomState {
 		const { pass, roles, owner, ...rest } = this.s;
-		return { ...rest, locked: pass !== null, skipVotes: [...this.skipVotes], skipNeeded: this.majority() };
+		return { ...rest, locked: pass !== null, skipVotes: [...this.skipVotes], skipNeeded: this.majority(), ready: this.ready };
 	}
 
 	roleOf(uid: string, account: boolean): Role {
@@ -118,11 +121,45 @@ export class Room {
 	}
 
 	play(): void {
+		this.endReady();
 		if (this.s.current && !this.s.play.playing && !this.s.play.wait) this.setPlay({ playing: true });
 	}
 	pause(): void {
+		this.endReady();
 		if (this.s.play.playing || this.s.play.wait) this.setPlay({ playing: false, wait: undefined });
 	}
+	// ---- is everyone ready? ----
+
+	askReady(by: string, uid: string): void {
+		if (!this.s.current) throw new HttpError(400, "Add a video first.");
+		this.pause();
+		this.ready = { by, uids: [uid] };
+		this.checkReady();
+	}
+	setReady(uid: string, on: boolean): void {
+		if (!this.ready || this.ready.at) return;
+		const rest = this.ready.uids.filter(u => u !== uid);
+		this.ready = { ...this.ready, uids: on ? [...rest, uid] : rest };
+		this.checkReady();
+	}
+	/** Starts the countdown when everybody is ready, or right away with `now`. */
+	checkReady(now = false): void {
+		if (!this.ready || this.ready.at) return;
+		const all = [...this.present].every(u => this.ready!.uids.includes(u));
+		if (all || now) {
+			this.ready = { ...this.ready, at: Date.now() + COUNTDOWN };
+			this.readyTimer = setTimeout(() => this.play(), COUNTDOWN);
+			this.readyTimer.unref();
+		}
+		this.changed();
+	}
+	endReady(): void {
+		if (!this.ready) return;
+		clearTimeout(this.readyTimer);
+		this.ready = undefined;
+		this.changed();
+	}
+
 	/** Returns the furthest position possible for now when `pos` has not been converted yet. */
 	seek(pos: number): number | undefined {
 		if (!this.s.current || !Number.isFinite(pos)) return;
@@ -137,6 +174,7 @@ export class Room {
 	}
 
 	private start(item: QueueItem | null): void {
+		this.endReady();
 		this.s.current = item && { ...item, votes: [] };
 		this.skipVotes.clear();
 		this.endedVotes.clear();
@@ -242,6 +280,8 @@ export class Room {
 		this.present = new Set(uids);
 		for (const v of this.skipVotes) if (!this.present.has(v)) this.skipVotes.delete(v);
 		if (!this.present.size) this.pause();
+		// Whoever left is not waited for any more.
+		else this.checkReady();
 	}
 
 	configure(patch: SettingsPatch, role: Role): void {
@@ -273,6 +313,7 @@ export class Room {
 	}
 
 	stop(): void {
+		clearTimeout(this.readyTimer);
 		clearTimeout(this.timer);
 	}
 }

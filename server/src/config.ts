@@ -15,6 +15,8 @@ export const config = {
 	host: env.HOST ?? "0.0.0.0",
 	dataDir,
 	mediaDir: path.resolve(env.MEDIA_DIR ?? path.join(dataDir, "media")),
+	/** One copy of the database per day. */
+	backupDir: path.resolve(env.BACKUP_DIR || path.join(dataDir, "backups")),
 	/** Public address of the site, used in emails. */
 	publicUrl: trim(env.PUBLIC_URL) || "http://localhost:8080",
 	/** Set these to a host that bypasses Cloudflare when uploads are large. Empty = same origin. */
@@ -34,6 +36,8 @@ export const config = {
 	/** Total bytes all uploads together may use. */
 	storageCap: int("STORAGE_CAP_BYTES", 15 * 1024 ** 3),
 	guestUploadHours: int("GUEST_UPLOAD_HOURS", 12),
+	/** GitHub repository whose releases hold the Android app. Empty = do not look for new versions. */
+	appRepo: env.APP_REPO ?? "sec-learner/watch",
 	metricsToken: env.METRICS_TOKEN ?? "",
 	/** SHA-256 of the APK signing key. Lets Android open room links in the app without asking. */
 	androidCert: (env.ANDROID_CERT_SHA256 ?? "").trim().toUpperCase(),

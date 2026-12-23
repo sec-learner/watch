@@ -3,6 +3,10 @@ import { config } from "./config.ts";
 
 const transport = config.smtpUrl ? nodemailer.createTransport(config.smtpUrl) : null;
 
+export async function sendTest(to: string): Promise<void> {
+	await transport?.sendMail({ from: config.mailFrom, to, subject: "equzex test", text: "Password reset emails work." });
+}
+
 export async function sendReset(to: string, token: string): Promise<void> {
 	await transport?.sendMail({
 		from: config.mailFrom,

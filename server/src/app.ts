@@ -14,6 +14,7 @@ import { limit } from "./limits.ts";
 import { sendReset } from "./mail.ts";
 import * as media from "./media.ts";
 import { blankRoom } from "./room.ts";
+import { newestApp } from "./release.ts";
 import * as uploads from "./uploads.ts";
 
 const root = path.resolve(import.meta.dirname, "../..");
@@ -110,6 +111,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 			uploadBase: config.uploadBase,
 			maxUpload: config.maxUpload,
 			chunk: config.chunk,
+			app: newestApp,
 		}),
 	);
 	app.post("/api/session", async req => {
@@ -143,6 +145,12 @@ export async function buildApp(): Promise<FastifyInstance> {
 		const s = who(req);
 		limit(`auth:${req.ip}`, 10, 5);
 		return { token: await auth.changePassword(s, body(req).current, body(req).password) };
+	});
+	app.post("/api/auth/email", async req => {
+		const s = who(req);
+		limit(`auth:${req.ip}`, 10, 5);
+		await auth.changeEmail(s, body(req).current, body(req).email);
+		return auth.describe(s);
 	});
 	app.post("/api/auth/forgot", async req => {
 		limit(`forgot:${req.ip}`, 3, 0.2);
