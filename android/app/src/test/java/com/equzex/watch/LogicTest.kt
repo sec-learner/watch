@@ -3,9 +3,13 @@ package com.equzex.watch
 import com.equzex.watch.net.AppJson
 import com.equzex.watch.net.Playback
 import com.equzex.watch.net.RoomState
+import com.equzex.watch.net.ChatLine
+import com.equzex.watch.net.ServerInfo
 import com.equzex.watch.net.clock
+import com.equzex.watch.net.newer
 import com.equzex.watch.net.roomCode
 import com.equzex.watch.play.Sync
+import com.equzex.watch.play.soundNames
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -58,5 +62,23 @@ class LogicTest {
 			"perms":{"chat":0},"current":null,"play":{"playing":false,"pos":0,"at":1766400000000,"rate":1},
 			"queue":[{"id":"1","kind":"youtube","ref":"x","title":"S","by":"A","votes":[],"new":1}],"skipVotes":[],"skipNeeded":1}"""
 		assertEquals("S", AppJson.decodeFromString<RoomState>(json).queue[0].title)
+	}
+
+	@Test fun versions() {
+		assertEquals(listOf(true, true, false, false, true), listOf("1.10.0" to "1.9.2", "2.0" to "1.9.9", "1.1.0" to "1.1.0", "1.0.9" to "1.1.0", "1.1.0.1" to "1.1").map { (a, b) -> newer(a, b) })
+	}
+
+	@Test fun languageNames() {
+		assertEquals(
+			listOf("Hindi", "English", "English 2", "Director", "Audio 5"),
+			soundNames(listOf("hin" to "x", "en" to null, "eng" to null, "und" to "Director", null to null)),
+		)
+	}
+
+	@Test fun readsWhatIsNewInTheProtocol() {
+		val line = AppJson.decodeFromString<ChatLine>("""{"id":"1","at":5,"uid":"u","name":"A","text":"yes","reply":{"name":"B","text":"ok?"}}""")
+		assertEquals("ok?", line.reply?.text)
+		val old = AppJson.decodeFromString<ServerInfo>("""{"search":true,"mail":false,"uploadBase":"","maxUpload":5,"chunk":5}""")
+		assertNull(old.app)
 	}
 }

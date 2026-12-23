@@ -40,6 +40,9 @@ class RoomClient(private val api: Api, private val scope: CoroutineScope) {
 	val room = MutableStateFlow<RoomState?>(null)
 	val members = MutableStateFlow<List<Member>>(emptyList())
 	val chat = MutableStateFlow<List<ChatLine>>(emptyList())
+	/** Names of the people who are typing, by identity. */
+	val typing = MutableStateFlow<Map<String, String>>(emptyMap())
+	private val typists = mutableMapOf<String, Job>()
 	val online = MutableStateFlow(false)
 	val closed = MutableStateFlow<Closed?>(null)
 	val floats = MutableStateFlow<List<Floating>>(emptyList())
@@ -62,6 +65,7 @@ class RoomClient(private val api: Api, private val scope: CoroutineScope) {
 	fun serverNow(): Double = local() + offset
 
 	private var target: Pair<String, String?>? = null
+	val password: String? get() = target?.second
 	private var ws: WebSocket? = null
 	private var retry: Job? = null
 	private var pinger: Job? = null
@@ -89,6 +93,7 @@ class RoomClient(private val api: Api, private val scope: CoroutineScope) {
 		room.value = null
 		members.value = emptyList()
 		chat.value = emptyList()
+		typing.value = emptyMap()
 		closed.value = null
 	}
 
@@ -183,7 +188,20 @@ class RoomClient(private val api: Api, private val scope: CoroutineScope) {
 			}
 			"room" -> room.value = m.field("room")
 			"members" -> members.value = m.field("members")
-			"chat" -> chat.update { (it + m.field<ChatLine>("line")).takeLast(200) }
+			"chat" -> {
+				val line = m.field<ChatLine>("line")
+				chat.update { (it + line).takeLast(200) }
+				line.uid?.let(::stopsTyping)
+			}
+			"typing" -> {
+				val who = m.text("uid")
+				stopsTyping(who)
+				typing.update { it + (who to m.text("name")) }
+				typists[who] = scope.launch {
+					delay(4000)
+					typing.update { it - who }
+				}
+			}
 			"react" -> {
 				val f = Floating(++floatId, m.text("emoji"), m.text("name"), Random.nextFloat())
 				floats.update { (it + f).takeLast(30) }
@@ -196,6 +214,11 @@ class RoomClient(private val api: Api, private val scope: CoroutineScope) {
 			"signal" -> (m["data"] as? JsonObject)?.let { onCall?.invoke(CallEvent.Signal(m.text("from"), it)) }
 			"error" -> failed(m.text("code"), m.text("message"))
 		}
+	}
+
+	private fun stopsTyping(who: String) {
+		typists.remove(who)?.cancel()
+		typing.update { it - who }
 	}
 
 	private fun ping() = send("ping") { put("c", local()) }

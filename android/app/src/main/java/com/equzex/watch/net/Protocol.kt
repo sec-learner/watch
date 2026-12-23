@@ -73,7 +73,13 @@ data class RoomState(
 	val queue: List<QueueItem>,
 	val skipVotes: List<String>,
 	val skipNeeded: Int,
+	/** Set while the room waits for everyone to say that they are ready. */
+	val ready: ReadyCheck? = null,
 )
+
+/** [at] is the server time (ms) at which the video starts, once the countdown runs. */
+@Serializable
+data class ReadyCheck(val by: String, val uids: List<String>, val at: Double? = null)
 
 @Serializable
 data class CallState(val mic: Boolean = false, val cam: Boolean = false, val screen: Boolean = false)
@@ -89,7 +95,18 @@ data class Member(
 )
 
 @Serializable
-data class ChatLine(val id: String, val at: Double, val uid: String? = null, val name: String? = null, val text: String)
+data class ChatLine(
+	val id: String,
+	val at: Double,
+	val uid: String? = null,
+	val name: String? = null,
+	val text: String,
+	/** The message this one answers. */
+	val reply: Quote? = null,
+)
+
+@Serializable
+data class Quote(val name: String, val text: String)
 
 @Serializable
 data class Me(val uid: String, val name: String, val account: Boolean, val email: String? = null)
@@ -106,10 +123,25 @@ data class RoomSummary(
 )
 
 @Serializable
-data class Upload(val id: String, val name: String, val size: Long, val url: String, val created: Double, val expires: Double? = null)
+data class Upload(val id: String, val name: String, val size: Long, val url: String, val created: Double, val expires: Double? = null, val thumb: String? = null)
 
 @Serializable
-data class ServerInfo(val search: Boolean, val mail: Boolean, val uploadBase: String, val maxUpload: Long, val chunk: Int)
+data class ServerInfo(val search: Boolean, val mail: Boolean, val uploadBase: String, val maxUpload: Long, val chunk: Int, val app: AppRelease? = null)
+
+/** The newest version of this app that can be downloaded. */
+@Serializable
+data class AppRelease(val version: String, val url: String)
+
+/** Compares versions such as 1.10.0 and 1.9.2 number by number. */
+fun newer(there: String, here: String): Boolean {
+	fun parts(v: String) = v.split('.').map { it.toIntOrNull() ?: 0 }
+	val (a, b) = parts(there) to parts(here)
+	for (i in 0 until maxOf(a.size, b.size)) {
+		val d = (a.getOrNull(i) ?: 0) - (b.getOrNull(i) ?: 0)
+		if (d != 0) return d > 0
+	}
+	return false
+}
 
 @Serializable
 data class IceServer(val urls: List<String>, val username: String? = null, val credential: String? = null)

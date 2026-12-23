@@ -23,16 +23,21 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.PlayerView
 import com.equzex.watch.net.QueueItem
+import java.util.Locale
 
 interface PlayerEvents {
 	fun ended()
 	fun buffering(on: Boolean)
 	fun error(message: String)
+	/** The languages in the video, and which one is on. */
+	fun sounds(names: List<String>, now: Int)
 }
 
 /** What the sync loop needs from any player. Mirrors web/src/players.ts. */
@@ -50,7 +55,22 @@ interface SyncPlayer {
 	fun seek(s: Double)
 	fun rate(r: Double)
 	fun subtitles(url: String?)
+	/** From 0 to 1, on top of the volume of the phone. */
+	fun volume(v: Float)
+	/** Picks a language by its place in the list. */
+	fun sound(i: Int) = Unit
 	fun release()
+}
+
+/** What people see when they choose a language, from its code and its label. No two are the same. */
+fun soundNames(sounds: List<Pair<String?, String?>>): List<String> {
+	val names = mutableListOf<String>()
+	sounds.forEachIndexed { i, (code, label) ->
+		val spoken = code?.takeIf { it !in listOf("und", "mul", "zxx", "mis") }?.let { Locale.forLanguageTag(it).getDisplayLanguage(Locale.ENGLISH) }
+		val name = spoken?.ifBlank { null } ?: label?.ifBlank { null } ?: "Audio ${i + 1}"
+		names += generateSequence(1) { it + 1 }.map { if (it == 1) name else "$name $it" }.first { it !in names }
+	}
+	return names
 }
 
 fun createPlayer(c: Context, item: QueueItem, origin: String, ev: PlayerEvents): SyncPlayer = when (item.kind) {
@@ -88,9 +108,25 @@ private class NativePlayer(c: Context, private val item: QueueItem, ev: PlayerEv
 				ev.buffering(s == Player.STATE_BUFFERING)
 				if (s == Player.STATE_ENDED) ev.ended()
 			}
+			override fun onTracksChanged(t: Tracks) {
+				val all = sounds(t)
+				ev.sounds(soundNames(all.map { (g, i) -> g.getTrackFormat(i).run { language to label } }), all.indexOfFirst { (g, i) -> g.isTrackSelected(i) })
+			}
 			override fun onPlayerError(e: PlaybackException) = ev.error("This video could not be played. The link may be broken or blocked by its site.")
 		})
 		load(0)
+	}
+
+	/** One entry per language, with its group and its place in there. */
+	private fun sounds(t: Tracks) = t.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { g -> (0 until g.length).filter { g.isTrackSupported(it) }.map { g to it } }
+
+	override fun sound(i: Int) {
+		val (g, n) = sounds(exo.currentTracks).getOrNull(i) ?: return
+		exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+			.setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, n)).build()
+	}
+	override fun volume(v: Float) {
+		exo.volume = v
 	}
 
 	private fun load(at: Long) {
@@ -239,6 +275,7 @@ private class WebPlayer(c: Context, page: String, origin: String, private val ev
 		js("cmd.rate($r)")
 	}
 	override fun subtitles(url: String?) = Unit
+	override fun volume(v: Float) = js("cmd.volume($v)")
 	override fun release() {
 		gone = true
 		view.stopLoading()
@@ -254,14 +291,14 @@ private const val HEAD = """<!doctype html><html><head><meta name="viewport" con
 private fun safeId(id: String) = id.filter { it.isLetterOrDigit() || it in "-_/" }
 
 private fun youtubePage(id: String, origin: String) = """$HEAD<script>
-var y, cmd = { play(){}, pause(){}, seek(){}, rate(){} };
+var y, cmd = { play(){}, pause(){}, seek(){}, rate(){}, volume(){} };
 function onYouTubeIframeAPIReady() {
 	y = new YT.Player('p', {
 		videoId: '${safeId(id)}', width: '100%', height: '100%',
 		playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, fs: 0, origin: '${Uri.parse(origin).let { "${it.scheme}://${it.authority}" }}' },
 		events: {
 			onReady() {
-				cmd = { play: () => y.playVideo(), pause: () => y.pauseVideo(), seek: s => y.seekTo(s, true), rate: r => y.setPlaybackRate(r) };
+				cmd = { play: () => y.playVideo(), pause: () => y.pauseVideo(), seek: s => y.seekTo(s, true), rate: r => y.setPlaybackRate(r), volume: v => y.setVolume(v * 100) };
 				setInterval(() => App.tick(y.getCurrentTime() || 0, y.getDuration() || 0, y.getPlayerState()), 250);
 			},
 			onStateChange: e => App.state(e.data),
@@ -274,7 +311,7 @@ function onYouTubeIframeAPIReady() {
 private fun vimeoPage(ref: String): String {
 	val (id, hash) = safeId(ref).split("/").let { it[0] to it.getOrNull(1) }
 	return """$HEAD<script src="https://player.vimeo.com/api/player.js" onerror="App.error(-1)"></script><script>
-var cmd = { play(){}, pause(){}, seek(){}, rate(){} }, no = () => {};
+var cmd = { play(){}, pause(){}, seek(){}, rate(){}, volume(){} }, no = () => {};
 var v = new Vimeo.Player('p', { url: 'https://vimeo.com/$id${if (hash != null) "/$hash" else ""}', controls: false }), t = 0, d = 0, s = 2;
 v.on('timeupdate', e => { t = e.seconds; });
 v.on('seeked', e => { t = e.seconds; });
@@ -287,7 +324,7 @@ v.on('bufferend', () => App.state(s));
 v.on('error', e => { console.warn('vimeo', e.method, e.name, e.message); if (!e.method) App.error(0); });
 v.ready().then(() => v.getDuration()).then(x => {
 	d = x;
-	cmd = { play: () => v.play().catch(no), pause: () => v.pause().catch(no), seek: x => { t = x; v.setCurrentTime(x).catch(no); }, rate: r => v.setPlaybackRate(r).catch(no) };
+	cmd = { play: () => v.play().catch(no), pause: () => v.pause().catch(no), seek: x => { t = x; v.setCurrentTime(x).catch(no); }, rate: r => v.setPlaybackRate(r).catch(no), volume: x => v.setVolume(x).catch(no) };
 	setInterval(() => App.tick(t, d, s), 250);
 }).catch(e => { console.warn('vimeo', e.name, e.message); App.error(0); });
 </script></body></html>"""

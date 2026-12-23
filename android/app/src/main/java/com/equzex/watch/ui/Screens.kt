@@ -50,6 +50,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.equzex.watch.AppModel
+import com.equzex.watch.BuildConfig
 import com.equzex.watch.R
 import com.equzex.watch.Screen
 import com.equzex.watch.net.RoomSummary
@@ -129,6 +130,16 @@ private fun Home(m: AppModel) {
 			}
 		}
 		LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+			m.update?.let { u ->
+				item {
+					val c = LocalContext.current
+					Panel {
+						Heading("Version ${u.version} is here")
+						Dim("You have ${BuildConfig.VERSION_NAME}. Download the new one, open it and tap Update. You stay signed in.")
+						Button({ runCatching { c.startActivity(Intent(Intent.ACTION_VIEW, u.url.toUri())) }.onFailure { m.say("No browser was found.") } }) { Text("Download") }
+					}
+				}
+			}
 			item {
 				Text("Watch together, wherever you are.", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
 			}
@@ -239,6 +250,21 @@ private fun Account(m: AppModel) = Column(Modifier.fillMaxSize().safeDrawingPadd
 			if (me.account) {
 				Library(m)
 				Panel {
+					var email by remember(me.email) { mutableStateOf(me.email.orEmpty()) }
+					var password by remember { mutableStateOf("") }
+					Heading("Email")
+					Dim("Only used to reset your password.")
+					Input(email, "Email") { email = it }
+					Input(password, "Current password", secret = true) { password = it }
+					Button({
+						m.run {
+							m.me = m.api.changeEmail(password, email)
+							password = ""
+							m.say("Email saved.")
+						}
+					}) { Text("Save email") }
+				}
+				Panel {
 					var old by remember { mutableStateOf("") }
 					var new by remember { mutableStateOf("") }
 					Heading("Change password")
@@ -273,6 +299,7 @@ private fun Account(m: AppModel) = Column(Modifier.fillMaxSize().safeDrawingPadd
 		TextButton({ runCatching { c.startActivity(Intent(Intent.ACTION_VIEW, "${m.api.server}/about".toUri())) } }) {
 			Text("About, privacy and licenses")
 		}
+		Dim("Version ${BuildConfig.VERSION_NAME}")
 	}
 }
 
@@ -324,7 +351,8 @@ private fun Library(m: AppModel) = Panel {
 	Heading("Your videos")
 	if (list.isNullOrEmpty()) Dim("Videos you upload in a room are kept here.")
 	list?.forEach { u ->
-		Row(verticalAlignment = Alignment.CenterVertically) {
+		Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+			Thumb(u.thumb, null, Modifier.size(80.dp, 45.dp))
 			Column(Modifier.weight(1f)) {
 				Text(u.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
 				Dim("${u.size / 1048576 + 1} MB")

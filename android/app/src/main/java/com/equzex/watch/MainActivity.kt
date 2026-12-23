@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
 	override fun onStart() {
 		super.onStart()
 		model.client.wake()
+		model.refresh()
 		model.client.send("status") { put("status", "ok") }
 	}
 

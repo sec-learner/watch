@@ -97,6 +97,8 @@ class Api(private val prefs: SharedPreferences) {
 		signIn("/api/auth/register", obj { put("name", name); put("email", email); put("password", password) })
 	suspend fun changePassword(current: String, password: String) =
 		signIn("/api/auth/password", obj { put("current", current); put("password", password) })
+	suspend fun changeEmail(current: String, email: String): Me =
+		call("POST", "/api/auth/email", obj { put("current", current); put("email", email) })
 	suspend fun forgot(email: String): JsonObject = call("POST", "/api/auth/forgot", obj { put("email", email) })
 	suspend fun logout(): Me {
 		runCatching { call<JsonObject>("POST", "/api/auth/logout") }

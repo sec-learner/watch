@@ -18,7 +18,8 @@ android {
 		targetSdk = 36
 		// Android only installs an update when this number grows.
 		versionCode = (env("VERSION_CODE") ?: "1").toInt()
-		versionName = "1.0.$versionCode"
+		// Releases take it from their tag. The app compares it with the newest release.
+		versionName = env("VERSION_NAME") ?: "1.1.0"
 		buildConfigField("String", "SERVER_URL", "\"${env("SERVER_URL") ?: "https://watch.equzex.in"}\"")
 		// 32-bit PCs are the only thing left out.
 		ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }

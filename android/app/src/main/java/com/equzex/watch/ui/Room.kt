@@ -23,7 +23,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,10 +46,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -58,19 +67,25 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -86,17 +101,20 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.equzex.watch.AppModel
 import com.equzex.watch.call.CallEngine
+import com.equzex.watch.net.ChatLine
 import com.equzex.watch.net.Floating
 import com.equzex.watch.net.Media
 import com.equzex.watch.net.Member
 import com.equzex.watch.net.QueueItem
 import com.equzex.watch.net.REACTIONS
 import com.equzex.watch.net.ROLE_NAMES
+import com.equzex.watch.net.ReadyCheck
 import com.equzex.watch.net.RoomState
 import com.equzex.watch.net.clock
 import com.equzex.watch.play.PlayerEvents
 import com.equzex.watch.play.Sync
 import com.equzex.watch.play.createPlayer
+import com.equzex.watch.upload.Uploads
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -184,7 +202,7 @@ private fun InRoom(m: AppModel, r: RoomState, members: List<Member>) {
 		// Always at the same place in the layout, so that full screen and the small window keep the player.
 		Stage(m, r, members, full, bare, if (full || bare) Modifier.weight(1f) else Modifier) { full = !full }
 		if (!full && !bare) {
-			CallBar(m, members)
+			CallBar(m, r, members)
 			Tiles(m, members)
 			Tabs(m, r, members, Modifier.weight(1f))
 		}
@@ -201,6 +219,7 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 	var dur by remember { mutableDoubleStateOf(0.0) }
 	var drag by remember { mutableStateOf<Float?>(null) }
 	var problem by remember(cur?.id) { mutableStateOf<String?>(null) }
+	var sounds by remember(cur?.id) { mutableStateOf<Sounds?>(null) }
 
 	Column(modifier) {
 		Box(
@@ -209,7 +228,7 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 		) {
 			if (cur == null) Text("Nothing is playing. Add a video below.", color = Color.White)
 			else key(cur.id) {
-				PlayerBox(m, cur, { p, d -> pos = p; dur = d }) { problem = it }
+				PlayerBox(m, cur, { p, d -> pos = p; dur = d }, { sounds = it }) { problem = it }
 			}
 			problem?.let {
 				Column(
@@ -221,6 +240,7 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 					if (!bare) Button({ client.send(if (may) "skip" else "voteSkip") }) { Text(if (may) "Skip it" else "Vote to skip") }
 				}
 			}
+			if (problem == null) r.ready?.let { Ready(m, it, members, bare) }
 			val floats by client.floats.collectAsStateWithLifecycle()
 			if (!bare) BoxWithConstraints(Modifier.fillMaxSize()) {
 				floats.forEach { f -> key(f.id) { Rising(f, maxWidth.value, maxHeight.value) } }
@@ -266,6 +286,20 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 					if (live) "Live" else "${clock(drag?.let { it * dur } ?: pos)} / ${clock(dur)}" + if (waiting) " · waiting" else "",
 					Modifier.weight(1f).padding(start = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
 				)
+				sounds?.let { s ->
+					var open by remember { mutableStateOf(false) }
+					Box {
+						GlyphButton(Glyph.Language, "Audio language") { open = true }
+						androidx.compose.material3.DropdownMenu(open, { open = false }) {
+							s.names.forEachIndexed { i, n ->
+								androidx.compose.material3.DropdownMenuItem(
+									{ Text(n, color = if (i == s.now) Cyan else Color.Unspecified, fontWeight = if (i == s.now) FontWeight.Bold else null) },
+									{ open = false; s.choose(i) },
+								)
+							}
+						}
+					}
+				}
 				var speeds by remember { mutableStateOf(false) }
 				Box {
 					TextButton({ speeds = true }, enabled = may && !live) { Text("${"%.2f".format(java.util.Locale.ROOT, r.play.rate).trimEnd('0').trimEnd('.')}×") }
@@ -276,6 +310,47 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 					}
 				}
 				GlyphButton(Glyph.Full, "Full screen", onClick = toggleFull)
+			}
+		}
+	}
+}
+
+private class Sounds(val names: List<String>, val now: Int, val choose: (Int) -> Unit)
+
+/** Asks everyone whether they are ready, then counts down. */
+@Composable
+private fun Ready(m: AppModel, c: ReadyCheck, members: List<Member>, bare: Boolean) {
+	val client = m.client
+	fun act(what: String) = client.send("ready") { put("act", what) }
+	Column(
+		Modifier.fillMaxSize().background(Color(0xCC000000)).verticalScroll(rememberScrollState()).padding(10.dp),
+		Arrangement.spacedBy(8.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
+	) {
+		if (c.at != null) {
+			var left by remember { mutableIntStateOf(3) }
+			LaunchedEffect(c.at) {
+				while (true) {
+					left = kotlin.math.ceil((c.at - client.serverNow()) / 1000).toInt().coerceIn(1, 3)
+					delay(100)
+				}
+			}
+			Text("$left", color = Color.White, fontSize = 64.sp, fontWeight = FontWeight.Bold)
+			if (!bare && client.can("playback")) OutlinedButton({ act("cancel") }) { Text("Cancel", color = Color.White) }
+			return@Column
+		}
+		val people = members.distinctBy { it.uid }
+		Text("Is everyone ready?", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+		Text(
+			people.joinToString("   ") { (if (it.uid in c.uids) "✓ " else "… ") + it.name },
+			color = Color.White, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis,
+		)
+		if (bare) return@Column
+		val mine = client.uid in c.uids
+		Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+			if (mine) OutlinedButton({ act("no") }) { Text("Not yet", color = Color.White) } else Button({ act("yes") }) { Text("I'm ready") }
+			if (client.can("playback")) {
+				OutlinedButton({ act("go") }) { Text("Start now", color = Color.White) }
+				OutlinedButton({ act("cancel") }) { Text("Cancel", color = Color.White) }
 			}
 		}
 	}
@@ -295,15 +370,28 @@ private fun Rising(f: Floating, width: Float, height: Float) {
 }
 
 @Composable
-private fun PlayerBox(m: AppModel, item: QueueItem, progress: (Double, Double) -> Unit, fail: (String) -> Unit) {
+private fun PlayerBox(m: AppModel, item: QueueItem, progress: (Double, Double) -> Unit, languages: (Sounds?) -> Unit, fail: (String) -> Unit) {
 	val client = m.client
 	val context = LocalContext.current
+	var choose: (Int) -> Unit = {}
+	var picked = false
 	val player = remember {
 		createPlayer(context, item, m.api.server, object : PlayerEvents {
 			override fun ended() = client.send("ended") { put("id", item.id) }
 			override fun buffering(on: Boolean) = client.send("status") { put("status", if (on) "buffering" else "ok") }
 			override fun error(message: String) = fail(message)
-		})
+			override fun sounds(names: List<String>, now: Int) {
+				if (names.size < 2) return languages(null)
+				languages(Sounds(names, now) { i ->
+					m.language = names[i]
+					choose(i)
+				})
+				// The language picked last time, when this video has it too.
+				val i = names.indexOf(m.language)
+				if (!picked && i >= 0 && i != now) choose(i)
+				picked = true
+			}
+		}).also { p -> choose = p::sound }
 	}
 	val life = LocalLifecycleOwner.current
 	var visible by remember { mutableStateOf(true) }
@@ -327,6 +415,20 @@ private fun PlayerBox(m: AppModel, item: QueueItem, progress: (Double, Double) -
 	var skips by remember { mutableStateOf(emptyList<List<Double>>()) }
 	if (item.kind == "youtube") LaunchedEffect(Unit) { runCatching { m.api.segments(item.ref) }.onSuccess { skips = it } }
 
+	// Quieter while someone talks. In small steps, so that it fades instead of jumping, and slower on the way back.
+	val talking by m.call.talking.collectAsStateWithLifecycle()
+	val duck by m.call.duck.collectAsStateWithLifecycle()
+	var share by remember { mutableFloatStateOf(1f) }
+	LaunchedEffect(talking && duck) {
+		val goal = if (talking && duck) .25f else 1f
+		while (share != goal) {
+			val d = goal - share
+			share = if (kotlin.math.abs(d) < .08f) goal else share + if (d < 0) -.15f else .075f
+			player.volume(share)
+			delay(60)
+		}
+	}
+
 	val view = LocalView.current
 	DisposableEffect(Unit) { onDispose { view.keepScreenOn = false } }
 
@@ -336,6 +438,7 @@ private fun PlayerBox(m: AppModel, item: QueueItem, progress: (Double, Double) -
 		var speed = 1.0
 		var lastSkip = 0L
 		var reported = false
+		var started = false
 		while (true) {
 			val s = client.room.value
 			val now = System.currentTimeMillis()
@@ -351,6 +454,9 @@ private fun PlayerBox(m: AppModel, item: QueueItem, progress: (Double, Double) -
 				progress(if (live) player.time else if (total > 0) minOf(want, total) else want, total)
 				view.keepScreenOn = s.play.playing || s.play.wait
 				if (player.ready) {
+					// Changes made while a web player was still loading were lost.
+					if (!started) player.volume(share)
+					started = true
 					val step = sync.step(s.play, client.serverNow(), player.time, d, player.paused, now)
 					step.seekTo?.let(player::seek)
 					when (step.play) {
@@ -380,15 +486,18 @@ private fun PlayerBox(m: AppModel, item: QueueItem, progress: (Double, Double) -
 // ---- call ----
 
 @Composable
-private fun CallBar(m: AppModel, members: List<Member>) {
+private fun CallBar(m: AppModel, r: RoomState, members: List<Member>) {
 	val call = m.call
 	val context = LocalContext.current
 	val phase by call.phase.collectAsStateWithLifecycle()
 	val mine by call.mine.collectAsStateWithLifecycle()
+	val ptt by call.pushToTalk.collectAsStateWithLifecycle()
+	var settings by remember { mutableStateOf(false) }
+	if (settings) CallSettings(m, members) { settings = false }
 	fun has(p: String) = ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED
 	// Joining goes ahead even without the microphone: you can still listen.
 	val askJoin = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { call.join() }
-	val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { call.toggleMic() }
+	val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (!call.pushToTalk.value) call.toggleMic() }
 	val askCam = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { call.toggleCam() }
 	val askScreen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
 		val d = it.data
@@ -409,7 +518,9 @@ private fun CallBar(m: AppModel, members: List<Member>) {
 				if (want.isEmpty()) call.join() else askJoin.launch(want.toTypedArray())
 			}
 		} else {
-			GlyphButton(if (mine.mic) Glyph.Mic else Glyph.MicOff, if (mine.mic) "Mute" else "Unmute", on = mine.mic) {
+			if (ptt) TalkButton(mine.mic) { on ->
+				if (has(Manifest.permission.RECORD_AUDIO)) call.talk(on) else if (on) askMic.launch(Manifest.permission.RECORD_AUDIO)
+			} else GlyphButton(if (mine.mic) Glyph.Mic else Glyph.MicOff, if (mine.mic) "Mute" else "Unmute", on = mine.mic) {
 				if (has(Manifest.permission.RECORD_AUDIO)) call.toggleMic() else askMic.launch(Manifest.permission.RECORD_AUDIO)
 			}
 			GlyphButton(if (mine.cam) Glyph.Cam else Glyph.CamOff, if (mine.cam) "Camera off" else "Camera on", on = mine.cam) {
@@ -420,14 +531,73 @@ private fun CallBar(m: AppModel, members: List<Member>) {
 				if (mine.screen) call.clearVideo()
 				else askScreen.launch(context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
 			}
+			GlyphButton(Glyph.Tune, "Call settings") { settings = true }
 			TextButton({ call.hangUp() }) { Text("Leave call", color = MaterialTheme.colorScheme.error) }
 		}
+		if (m.client.can("playback")) TextButton({ m.client.send("ready") { put("act", "ask") } }, enabled = r.current != null && r.ready == null) { Text("Ready check") }
 		REACTIONS.forEach { e ->
 			TextButton({ m.client.send("react") { put("emoji", e) } }, Modifier.size(44.dp), m.client.can("chat"), contentPadding = PaddingValues(0.dp)) {
 				Text(e, fontSize = 20.sp)
 			}
 		}
 	}
+}
+
+@Composable
+private fun TalkButton(on: Boolean, talk: (Boolean) -> Unit) {
+	val now by rememberUpdatedState(talk)
+	DisposableEffect(Unit) { onDispose { now(false) } }
+	Row(
+		Modifier.padding(horizontal = 4.dp).clip(RoundedCornerShape(20.dp)).background(if (on) Violet else MaterialTheme.colorScheme.surfaceContainerHigh)
+			.semantics { contentDescription = "Hold to talk" }
+			.pointerInput(Unit) {
+				awaitEachGesture {
+					awaitFirstDown().consume()
+					now(true)
+					try {
+						// Taken from the row around it, which would otherwise scroll and let go.
+						do {
+							val e = awaitPointerEvent()
+							e.changes.forEach { it.consume() }
+						} while (e.changes.any { it.pressed })
+					} finally {
+						now(false)
+					}
+				}
+			}
+			.padding(horizontal = 14.dp, vertical = 10.dp),
+		Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
+	) {
+		val tint = if (on) Color.White else MaterialTheme.colorScheme.onBackground
+		GlyphIcon(if (on) Glyph.Mic else Glyph.MicOff, 18, tint)
+		Text(if (on) "Talking" else "Hold to talk", color = tint, style = MaterialTheme.typography.labelLarge)
+	}
+}
+
+@Composable
+private fun CallSettings(m: AppModel, members: List<Member>, close: () -> Unit) {
+	val call = m.call
+	val duck by call.duck.collectAsStateWithLifecycle()
+	val ptt by call.pushToTalk.collectAsStateWithLifecycle()
+	val volumes by call.volumes.collectAsStateWithLifecycle()
+	AlertDialog(
+		close,
+		{ TextButton(close) { Text("Done") } },
+		title = { Text("Call settings") },
+		text = {
+			Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+				Toggle("Lower the video when someone talks", duck) { call.setDuck(it) }
+				Toggle("Push to talk", ptt) { call.setPushToTalk(it) }
+				val others = members.filter { it.call != null && it.cid != m.client.cid }
+				if (others.isEmpty()) Dim("The volume of each person appears here once they join the call.")
+				others.forEach { p ->
+					val v = volumes[p.uid] ?: 1f
+					Text("${p.name} · ${(v * 100).toInt()}%", maxLines = 1, overflow = TextOverflow.Ellipsis)
+					Slider(v, { call.setVolume(p.uid, it) }, Modifier.semantics { contentDescription = "Volume of ${p.name}" }, valueRange = 0f..2f)
+				}
+			}
+		},
+	)
 }
 
 @Composable
@@ -523,6 +693,8 @@ private fun Tabs(m: AppModel, r: RoomState, members: List<Member>, modifier: Mod
 	}
 }
 
+private val VIDEO_TYPES = arrayOf("video/*", "audio/*", "application/octet-stream")
+
 @Composable
 private fun Queue(m: AppModel, r: RoomState) {
 	val client = m.client
@@ -533,6 +705,8 @@ private fun Queue(m: AppModel, r: RoomState) {
 	val scope = rememberCoroutineScope()
 	// The file picker, because Android's photo picker leaves out AVI, WMV and others.
 	val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(m::upload) }
+	// The progress of an upload in the background is shown as a notification.
+	val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { pickVideo.launch(VIDEO_TYPES) }
 	val pickSubs = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
 		if (uri != null) m.run {
 			val t = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readNBytesCompat(900_001) } }
@@ -574,14 +748,16 @@ private fun Queue(m: AppModel, r: RoomState) {
 			}
 			item("tools") {
 				Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-					val up = m.uploading
-					if (up == null) GlyphTextButton(Glyph.Upload, "Upload") { pickVideo.launch(arrayOf("video/*", "audio/*", "application/octet-stream")) }
-					else GlyphTextButton(Glyph.Close, "${if (m.converting) "Converting " else ""}${(up * 100).toInt()}% · Cancel") { m.cancelUpload() }
+					if (Uploads.progress == null) GlyphTextButton(Glyph.Upload, "Upload") {
+						val ask = Build.VERSION.SDK_INT >= 33 &&
+							ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+						if (ask) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS) else pickVideo.launch(VIDEO_TYPES)
+					} else GlyphTextButton(Glyph.Close, "${Uploads.label()} · Cancel") { Uploads.cancel() }
 					if (m.me?.account == true) OutlinedButton({
 						m.run {
 							val mine = m.api.uploads()
 							if (mine.isEmpty()) m.say("You have no uploaded videos yet.")
-							else found = mine.map { Media("file", it.url, it.name) }
+							else found = mine.map { Media("file", it.url, it.name, it.thumb) }
 						}
 					}) { Text("My videos") }
 					if (r.current != null && r.current.kind !in listOf("youtube", "vimeo")) {
@@ -654,30 +830,70 @@ private fun ChatTab(m: AppModel) {
 	val lines by m.client.chat.collectAsStateWithLifecycle()
 	val list = rememberLazyListState()
 	var text by remember { mutableStateOf("") }
+	var answer by remember { mutableStateOf<ChatLine?>(null) }
+	var told by remember { mutableLongStateOf(0) }
+	val typing by m.client.typing.collectAsStateWithLifecycle()
+	val may = m.client.can("chat")
 	LaunchedEffect(lines.lastOrNull()?.id) { if (lines.isNotEmpty()) list.animateScrollToItem(lines.lastIndex) }
 	Column(Modifier.fillMaxSize().padding(12.dp), Arrangement.spacedBy(8.dp)) {
 		LazyColumn(Modifier.weight(1f), list, verticalArrangement = Arrangement.spacedBy(5.dp)) {
 			items(lines, { it.id }) { c ->
 				if (c.uid == null) Dim(c.text)
-				else Text(
-					androidx.compose.ui.text.buildAnnotatedString {
-						pushStyle(androidx.compose.ui.text.SpanStyle(if (c.uid == m.client.uid) Violet else Cyan, fontWeight = FontWeight.Bold))
-						append(c.name.orEmpty())
-						pop()
-						append("  ${c.text}")
-					},
-				)
+				else Row(verticalAlignment = Alignment.CenterVertically) {
+					Column(Modifier.weight(1f)) {
+						c.reply?.let { QuoteLine(it.name, it.text) }
+						Text(
+							androidx.compose.ui.text.buildAnnotatedString {
+								pushStyle(androidx.compose.ui.text.SpanStyle(if (c.uid == m.client.uid) Violet else Cyan, fontWeight = FontWeight.Bold))
+								append(c.name.orEmpty())
+								pop()
+								append("  ${c.text}")
+							},
+						)
+					}
+					if (may) IconButton({ answer = c }, Modifier.size(32.dp)) {
+						Icon(Glyph.Reply.image, "Reply to ${c.name}", Modifier.size(16.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+					}
+				}
 			}
 		}
-		if (!m.client.can("chat")) return@Column Dim("Chat is limited in this room.")
+		if (typing.isNotEmpty()) Dim(
+			if (typing.size > 2) "Several people are typing…"
+			else typing.values.joinToString(" and ") + (if (typing.size > 1) " are" else " is") + " typing…",
+		)
+		if (!may) return@Column Dim("Chat is limited in this room.")
+		answer?.let { a ->
+			Row(verticalAlignment = Alignment.CenterVertically) {
+				Box(Modifier.weight(1f)) { QuoteLine("Reply to ${a.name}", a.text) }
+				GlyphButton(Glyph.Close, "Cancel reply") { answer = null }
+			}
+		}
 		Row(verticalAlignment = Alignment.CenterVertically) {
-			OutlinedTextField(text, { text = it.take(500) }, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 3, shape = RoundedCornerShape(12.dp))
+			OutlinedTextField(text, {
+				text = it.take(500)
+				val now = System.currentTimeMillis()
+				if (text.isNotEmpty() && now - told > 2500) {
+					told = now
+					m.client.send("typing")
+				}
+			}, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 3, shape = RoundedCornerShape(12.dp))
 			GlyphButton(Glyph.Send, "Send", text.isNotBlank()) {
-				m.client.send("chat") { put("text", text) }
+				m.client.send("chat") {
+					put("text", text)
+					answer?.let { put("reply", it.id) }
+				}
 				text = ""
+				answer = null
+				told = 0
 			}
 		}
 	}
+}
+
+@Composable
+private fun QuoteLine(name: String, text: String) = Row(Modifier.height(IntrinsicSize.Min), Arrangement.spacedBy(6.dp)) {
+	Box(Modifier.fillMaxHeight().width(3.dp).background(Violet, RoundedCornerShape(2.dp)))
+	Text("$name  $text", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable

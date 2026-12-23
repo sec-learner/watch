@@ -8,7 +8,9 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.projection.MediaProjection
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import com.equzex.watch.net.Api
 import com.equzex.watch.net.AppJson
 import com.equzex.watch.net.CallEvent
@@ -67,6 +69,18 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 	val remoteVideo = MutableStateFlow<Map<String, VideoTrack>>(emptyMap())
 	val states = MutableStateFlow<Map<String, PeerConnection.PeerConnectionState>>(emptyMap())
 	val speaking = MutableStateFlow<Set<String>>(emptySet())
+	/** Someone else is talking, or was a moment ago. Short pauses do not count as silence. */
+	val talking = MutableStateFlow(false)
+	private var lastVoice = 0L
+
+	// What each person likes, remembered on this phone.
+	private val prefs = app.getSharedPreferences("call", Context.MODE_PRIVATE)
+	/** Lower the video while someone talks. */
+	val duck = MutableStateFlow(prefs.getBoolean("duck", true))
+	/** The microphone is only on while a button is held. */
+	val pushToTalk = MutableStateFlow(prefs.getBoolean("ptt", false))
+	/** How loud each person is, from 0 to 2, by identity. */
+	val volumes = MutableStateFlow(prefs.all.mapNotNull { (k, v) -> if (k.startsWith("v:") && v is Float) k.drop(2) to v else null }.toMap())
 	var onProblem: (String) -> Unit = {}
 
 	val egl: EglBase by lazy { EglBase.create() }
@@ -100,12 +114,16 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 			client.members.collect { list ->
 				val inCall = list.filter { it.call != null }.map { it.cid }.toSet()
 				(peers.keys - inCall).forEach(::drop)
+				peers.keys.forEach(::applyVolume)
 			}
 		}
 		scope.launch {
 			while (true) {
 				delay(400)
 				if (peers.isNotEmpty()) measure()
+				val now = SystemClock.elapsedRealtime()
+				if (speaking.value.any { volumeOf(it) > 0 }) lastVoice = now
+				talking.value = lastVoice > 0 && now - lastVoice < 1200
 			}
 		}
 	}
@@ -126,7 +144,8 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 				if (phase.value != Phase.Joining) return@launch
 				// Without a microphone you can still join and listen.
 				openMic()
-				mine.value = CallState(mic = audio != null)
+				audio?.setEnabled(!pushToTalk.value)
+				mine.value = CallState(mic = audio != null && !pushToTalk.value)
 				phase.value = Phase.Yes
 				routeAudio(true)
 				CallService.update(app, mine.value, granted(Manifest.permission.RECORD_AUDIO))
@@ -165,9 +184,13 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 		audio = factory.createAudioTrack("mic", factory.createAudioSource(MediaConstraints()))
 	}
 
-	private fun publish(s: CallState) {
+	private fun tell(s: CallState) {
 		mine.value = s
 		client.send("callState") { put("state", AppJson.encodeToJsonElement(s)) }
+	}
+
+	private fun publish(s: CallState) {
+		tell(s)
 		CallService.update(app, s, granted(Manifest.permission.RECORD_AUDIO))
 	}
 
@@ -184,6 +207,41 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 		val on = !mine.value.mic
 		audio?.setEnabled(on)
 		publish(mine.value.copy(mic = on))
+	}
+
+	/** Push to talk: on while the button is held. */
+	fun talk(on: Boolean) {
+		if (phase.value != Phase.Yes || mine.value.mic == on) return
+		if (audio == null) {
+			// The permission may have been given a moment ago.
+			if (on) toggleMic()
+			return
+		}
+		audio?.setEnabled(on)
+		tell(mine.value.copy(mic = on))
+	}
+
+	fun setPushToTalk(on: Boolean) {
+		pushToTalk.value = on
+		prefs.edit { putBoolean("ptt", on) }
+		if (on) talk(false)
+	}
+
+	fun setDuck(on: Boolean) {
+		duck.value = on
+		prefs.edit { putBoolean("duck", on) }
+	}
+
+	private fun volumeOf(id: String) = client.members.value.find { it.cid == id }?.let { volumes.value[it.uid] } ?: 1f
+
+	private fun applyVolume(id: String) {
+		peers[id]?.audio?.setVolume(volumeOf(id).toDouble())
+	}
+
+	fun setVolume(uid: String, v: Float) {
+		volumes.update { it + (uid to v) }
+		prefs.edit { putFloat("v:$uid", v) }
+		peers.keys.forEach(::applyVolume)
 	}
 
 	fun toggleCam() {
@@ -327,7 +385,10 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 				val track = t.receiver.track()
 				onMain {
 					if (track is VideoTrack) remoteVideo.update { it + (id to track) }
-					if (track is AudioTrack) peer.audio = track
+					if (track is AudioTrack) {
+						peer.audio = track
+						applyVolume(id)
+					}
 				}
 			}
 			override fun onConnectionChange(s: PeerConnection.PeerConnectionState) {

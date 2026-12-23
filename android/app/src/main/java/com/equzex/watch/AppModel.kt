@@ -12,12 +12,15 @@ import androidx.lifecycle.viewModelScope
 import com.equzex.watch.call.CallEngine
 import com.equzex.watch.net.Api
 import com.equzex.watch.net.ApiError
+import com.equzex.watch.net.AppRelease
 import com.equzex.watch.net.AppJson
 import com.equzex.watch.net.Me
 import com.equzex.watch.net.Media
 import com.equzex.watch.net.RoomClient
 import com.equzex.watch.net.ServerInfo
+import com.equzex.watch.net.newer
 import com.equzex.watch.net.roomCode
+import com.equzex.watch.upload.Uploads
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -45,15 +48,18 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 	var startError by mutableStateOf<String?>(null)
 	var theme by mutableStateOf(prefs.getString("theme", "dark")!!)
 		private set
+	/** The audio language picked last. */
+	var language: String?
+		get() = prefs.getString("language", null)
+		set(v) = prefs.edit { putString("language", v) }
 	var inPip by mutableStateOf(false)
-	var uploading by mutableStateOf<Float?>(null)
-	var converting by mutableStateOf(false)
-	private var uploadJob: Job? = null
 	/** A link shared from another app, waiting for a room. */
 	var shared by mutableStateOf<String?>(null)
 
 	init {
 		call.onProblem = ::say
+		Uploads.open = client
+		Uploads.say = ::say
 		viewModelScope.launch { client.notices.collect(::say) }
 		start()
 	}
@@ -86,6 +92,14 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 			}
 		}
 	}
+
+	/** Asks again now and then, because the app can stay open for days. */
+	fun refresh() {
+		if (me != null) viewModelScope.launch { runCatching { api.info() }.onSuccess { info = it } }
+	}
+
+	/** A newer version of this app, when there is one. */
+	val update: AppRelease? get() = info?.app?.takeIf { newer(it.version, BuildConfig.VERSION_NAME) }
 
 	fun pickTheme(t: String) {
 		theme = t
@@ -122,7 +136,6 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 		screen = Screen.Home
 	}
 	private fun quitRoom() {
-		uploadJob?.cancel()
 		call.hangUp()
 		client.leave()
 	}
@@ -146,25 +159,17 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 		put("next", next)
 	}
 
+	/** Goes on when the room or the app is closed. */
 	fun upload(uri: Uri) {
-		if (uploading != null) return
-		uploading = 0f
-		uploadJob = run {
-			try {
-				val cr = getApplication<Application>().contentResolver
-				val u = api.upload(cr, uri, info ?: api.info()) { p, c -> viewModelScope.launch { if (uploading != null) { uploading = p; converting = c } } }
-				add(listOf(Media("file", u.url, u.name)))
-			} finally {
-				uploading = null
-				converting = false
-			}
-		}
-	}
-	fun cancelUpload() {
-		uploadJob?.cancel()
+		val room = client.room.value?.id ?: return
+		Uploads.start(getApplication(), api, uri, room, client.password)
 	}
 
 	override fun onCleared() {
+		if (Uploads.open === client) {
+			Uploads.open = null
+			Uploads.say = null
+		}
 		quitRoom()
 	}
 }

@@ -115,6 +115,9 @@ enum class Glyph(path: String) {
 	Captions("M3 5h18v14H3zM10.5 10.5a2 2 0 1 0 0 3M17 10.5a2 2 0 1 0 0 3"),
 	Send("M4 12l16-8-5 16-4-7z"),
 	Plus("M12 5v14M5 12h14"),
+	Tune("M4 7h9M17 7h3M15 5v4M4 17h3M11 17h9M9 15v4"),
+	Reply("M10 6l-6 6 6 6M4 12h10a6 6 0 0 1 6 6"),
+	Language("M4 5h16v11H10l-5 4v-4H4zM8 9h8M8 12h5"),
 	Person("M12 4a4 4 0 0 1 0 8 4 4 0 0 1 0-8zM4 20a8 8 0 0 1 16 0"),
 	;
 

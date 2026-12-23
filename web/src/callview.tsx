@@ -122,33 +122,33 @@ export function CallTiles() {
 	if (call.active.value !== "yes") return null;
 	return (
 		<>
-		{settings.value && <CallSettings />}
-		<div class="tiles">
-			{members.value
-				.filter(m => m.call)
-				.map(m => {
-					const own = m.cid === cid.value;
-					const c = own ? call.mine.value : m.call!;
-					const stream = own ? call.localVideo.value : call.remote.value[m.cid];
-					const state = call.states.value[m.cid];
-					return (
-						<div
-							key={m.cid}
-							class={`tile${call.speaking.value[m.cid] && c.mic ? " talking" : ""}${c.screen ? " wide" : ""}`}
-							onDblClick={e => c.screen && e.currentTarget.requestFullscreen?.()}
-						>
-							{/* Stays mounted while the camera is off, because it also plays the voice. */}
-							{stream && <Video stream={stream} muted={own} volume={own ? 1 : call.volumeOf(m.cid)} hidden={!c.cam && !c.screen} mirror={own && c.cam} fit={c.screen} />}
-							{!c.cam && !c.screen && <span class="initial">{m.name[0]?.toUpperCase()}</span>}
-							<span class="label">
-								{!c.mic && <Icon name="micOff" />}
-								{own ? "You" : m.name}
-								{!own && state !== "connected" && (state === "failed" ? " · no connection" : " · connecting")}
-							</span>
-						</div>
-					);
-				})}
-		</div>
+			{settings.value && <CallSettings />}
+			<div class="tiles">
+				{members.value
+					.filter(m => m.call)
+					.map(m => {
+						const own = m.cid === cid.value;
+						const c = own ? call.mine.value : m.call!;
+						const stream = own ? call.localVideo.value : call.remote.value[m.cid];
+						const state = call.states.value[m.cid];
+						return (
+							<div
+								key={m.cid}
+								class={`tile${call.speaking.value[m.cid] && c.mic ? " talking" : ""}${c.screen ? " wide" : ""}`}
+								onDblClick={e => c.screen && e.currentTarget.requestFullscreen?.()}
+							>
+								{/* Stays mounted while the camera is off, because it also plays the voice. */}
+								{stream && <Video stream={stream} muted={own} volume={own ? 1 : call.volumeOf(m.cid)} hidden={!c.cam && !c.screen} mirror={own && c.cam} fit={c.screen} />}
+								{!c.cam && !c.screen && <span class="initial">{m.name[0]?.toUpperCase()}</span>}
+								<span class="label">
+									{!c.mic && <Icon name="micOff" />}
+									{own ? "You" : m.name}
+									{!own && state !== "connected" && (state === "failed" ? " · no connection" : " · connecting")}
+								</span>
+							</div>
+						);
+					})}
+			</div>
 		</>
 	);
 }

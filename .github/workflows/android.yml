@@ -43,7 +43,9 @@ jobs:
       - name: Test, check and build
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: ./gradlew --console=plain testDebugUnitTest lintDebug assembleRelease
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then export VERSION_NAME="${GITHUB_REF_NAME#v}"; fi
+          ./gradlew --console=plain testDebugUnitTest lintDebug assembleRelease
       - run: cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/equzex-watch.apk"
       - uses: actions/upload-artifact@v5
         with:
