@@ -15,3 +15,4 @@ android/local.properties
 *.apk
 *.aab
 *.b64
+.kotlin/
