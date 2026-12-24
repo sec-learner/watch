@@ -105,6 +105,7 @@ enum class Glyph(path: String) {
 	CamOff("M3 7h12v10H3zM15 11l6-3v8l-6-3M3 3l18 18"),
 	Screen("M3 4h18v12H3zM8 20h8M12 16v4M12 13V7M9 10l3-3 3 3"),
 	Phone("M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A15 15 0 0 1 4 5a1 1 0 0 1 1-1z"),
+	Chat("M4 5h16v11H9l-5 4z"),
 	Close("M6 6l12 12M18 6L6 18"),
 	Up("M12 19V5M6 11l6-6 6 6"),
 	Top("M5 4h14M12 20V8M6 14l6-6 6 6"),

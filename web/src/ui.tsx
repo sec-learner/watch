@@ -64,6 +64,9 @@ const PATHS = {
 	volume: "M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 0 1 0 6",
 	muted: "M4 9v6h4l5 4V5L8 9zM17 9l5 6M22 9l-5 6",
 	full: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+	chat: "M4 5h16v11H9l-5 4z",
+	larger: "M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7",
+	smaller: "M20 10h-6V4M14 10l6-6M4 14h6v6M10 14l-6 6",
 	pip: "M3 5h18v14H3zM12 12h7v5h-7z",
 	mic: "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3",
 	micOff: "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3M4 3l16 18",
@@ -94,7 +97,7 @@ export const Icon = (p: { name: IconName }) => (
 export function IconButton(p: {
 	icon: IconName;
 	label: string;
-	onClick: () => void;
+	onClick: (e: MouseEvent) => void;
 	on?: boolean;
 	danger?: boolean;
 	disabled?: boolean;

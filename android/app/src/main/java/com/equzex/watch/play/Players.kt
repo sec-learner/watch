@@ -38,6 +38,8 @@ interface PlayerEvents {
 	fun error(message: String)
 	/** The languages in the video, and which one is on. */
 	fun sounds(names: List<String>, now: Int)
+	/** There is sound, but of a kind this phone does not know. */
+	fun silent() = Unit
 }
 
 /** What the sync loop needs from any player. Mirrors web/src/players.ts. */
@@ -110,6 +112,7 @@ private class NativePlayer(c: Context, private val item: QueueItem, ev: PlayerEv
 			}
 			override fun onTracksChanged(t: Tracks) {
 				val all = sounds(t)
+				if (all.isEmpty() && t.containsType(C.TRACK_TYPE_AUDIO)) ev.silent()
 				ev.sounds(soundNames(all.map { (g, i) -> g.getTrackFormat(i).run { language to label } }), all.indexOfFirst { (g, i) -> g.isTrackSelected(i) })
 			}
 			override fun onPlayerError(e: PlaybackException) = ev.error("This video could not be played. The link may be broken or blocked by its site.")

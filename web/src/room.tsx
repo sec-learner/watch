@@ -4,7 +4,7 @@ import {
 	type Action, type ChatLine, type Media, type QueueMode, type Role, type SettingsPatch, positionAt, REACTIONS, ROLE_NAMES,
 } from "../../shared/protocol.ts";
 import { api, info, me, uploadFile } from "./api.ts";
-import { CallBar, CallTiles } from "./callview.tsx";
+import { CallBar, CallTiles, filling, MiniTiles } from "./callview.tsx";
 import { duck, hangUp, talking } from "./call.ts";
 import { createPlayer, type Player } from "./players.ts";
 import * as st from "./store.ts";
@@ -100,7 +100,7 @@ export function RoomPage(p: { id: string }) {
 					<span class="grow" />
 					<CallBar />
 				</div>
-				<CallTiles />
+				<CallTiles over={() => <OverChat button />} />
 			</div>
 			<aside class="side">
 				<div class="tabs" role="tablist">
@@ -311,11 +311,19 @@ function Stage() {
 	const mayPlay = can("playback") && !!cur;
 	const toggle = () => mayPlay && send({ t: room.value!.play.playing || room.value!.play.wait ? "pause" : "play" });
 	const jump = (by: number) => mayPlay && send({ t: "seek", pos: positionAt(room.value!.play, st.serverNow()) + by });
+	/** iPhones cannot do full screen with more than the bare video. There the player covers the page instead. */
+	const cover = useSignal(false);
+	const full = cover.value || (!!box.current && filling.value === box.current);
+	const chatting = useSignal(false);
 	const fullscreen = () => {
 		if (document.fullscreenElement) document.exitFullscreen();
-		else if (box.current?.requestFullscreen) box.current.requestFullscreen().catch(() => {});
-		// iPhones only allow it on the video itself.
-		else (player.current?.video as any)?.webkitEnterFullscreen?.();
+		else if (!box.current?.requestFullscreen) cover.value = !cover.value;
+		else
+			box.current
+				.requestFullscreen()
+				// Phones turn to landscape by themselves. Computers refuse, which is fine.
+				.then(() => (screen.orientation as any)?.lock?.("landscape"))
+				.catch(() => {});
 	};
 
 	useEffect(() => {
@@ -342,7 +350,7 @@ function Stage() {
 	const waiting = members.value.filter(m => m.status === "buffering" && m.cid !== st.cid.value);
 
 	return (
-		<div class="stage" ref={box}>
+		<div class={`stage${full ? " full" : ""}${cover.value ? " cover" : ""}`} ref={box}>
 			<div class="frame">
 				<div class="mount" ref={frame} />
 				{!cur && (
@@ -373,6 +381,12 @@ function Stage() {
 					</div>
 				)}
 			</div>
+			{full && (
+				<div class={`over${chatting.value ? " chatting" : ""}`}>
+					<MiniTiles />
+					<OverChat open={chatting.value} />
+				</div>
+			)}
 			<div class="floats" aria-hidden="true">
 				{st.floats.value.map(f => (
 					<span key={f.id} style={{ left: `${f.x}%` }}>
@@ -471,6 +485,7 @@ function Stage() {
 							}
 						/>
 					)}
+					{full && <IconButton icon="chat" label="Chat" on={chatting.value} onClick={() => (chatting.value = !chatting.value)} />}
 					<IconButton icon="full" label="Full screen" onClick={fullscreen} />
 				</div>
 			</div>
@@ -664,6 +679,43 @@ const Thumb = ({ m }: { m: Media }) => (
 );
 
 // ---- chat ----
+
+/** Chat over the full screen: new messages float for a moment, and the whole chat opens on request. */
+function OverChat(p: { open?: boolean; button?: boolean }) {
+	const own = useSignal(false);
+	const open = p.open || own.value;
+	const now = useSignal(st.serverNow());
+	const fresh = chat.value.filter(c => c.uid && now.value - c.at < SHOWN).slice(-4);
+	useEffect(() => {
+		now.value = st.serverNow();
+		const t = setInterval(() => (now.value = st.serverNow()), 1000);
+		return () => clearInterval(t);
+	}, [chat.value]);
+	return (
+		<>
+			{p.button && (
+				<span class="overbtn">
+					<IconButton icon="chat" label="Chat" on={open} onClick={() => (own.value = !open)} />
+				</span>
+			)}
+			{open ? (
+				<div class="overchat" onDblClick={e => e.stopPropagation()}>
+					<Chat />
+				</div>
+			) : (
+				<div class="fresh" aria-hidden="true">
+					{fresh.map(c => (
+						<p key={c.id}>
+							<b>{c.name}</b> {c.text}
+						</p>
+					))}
+				</div>
+			)}
+		</>
+	);
+}
+/** How long a new message floats, in milliseconds. */
+const SHOWN = 8000;
 
 function Chat() {
 	const end = useRef<HTMLDivElement>(null);

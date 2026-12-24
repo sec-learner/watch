@@ -1,5 +1,8 @@
 package com.equzex.watch
 
+import com.equzex.watch.call.callVolume
+import com.equzex.watch.call.quality
+import com.equzex.watch.call.screenSize
 import com.equzex.watch.net.AppJson
 import com.equzex.watch.net.Playback
 import com.equzex.watch.net.RoomState
@@ -62,6 +65,19 @@ class LogicTest {
 			"perms":{"chat":0},"current":null,"play":{"playing":false,"pos":0,"at":1766400000000,"rate":1},
 			"queue":[{"id":"1","kind":"youtube","ref":"x","title":"S","by":"A","votes":[],"new":1}],"skipVotes":[],"skipNeeded":1}"""
 		assertEquals("S", AppJson.decodeFromString<RoomState>(json).queue[0].title)
+	}
+
+	@Test fun callPictures() {
+		assertEquals(864 to 1920, screenSize(1080, 2400))
+		assertEquals(1280 to 720, screenSize(1280, 720))
+		assertEquals(2_500_000, quality(0, false).bitrate)
+		assertEquals(2.0, quality(9, false).shrink, 0.0)
+	}
+
+	@Test fun callIsAsLoudAsMedia() {
+		assertEquals(7, callVolume(15, 15, 7))
+		assertEquals(4, callVolume(8, 15, 7))
+		assertEquals(0, callVolume(0, 15, 7))
 	}
 
 	@Test fun versions() {

@@ -4,11 +4,19 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.hardware.display.DisplayManager
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.projection.MediaProjection
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
+import android.util.DisplayMetrics
+import android.view.Display
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import com.equzex.watch.net.Api
@@ -59,6 +67,28 @@ import org.webrtc.VideoCapturer
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 
+/** How good a picture may be. */
+class Quality(val bitrate: Int, val shrink: Double)
+
+/** Everyone sends to everyone, so with more people each picture has to be smaller. The same numbers are in web/src/call.ts. */
+fun quality(others: Int, screen: Boolean): Quality {
+	val i = others.coerceIn(1, 4) - 1
+	return if (screen) Quality(listOf(4_000_000, 2_500_000, 1_500_000, 1_000_000)[i], 1.0)
+	else Quality(listOf(2_500_000, 1_500_000, 800_000, 500_000)[i], listOf(1.0, 1.0, 1.5, 2.0)[i])
+}
+
+/** The size of a shared screen: at most Full HD, with even numbers. */
+fun screenSize(w: Int, h: Int): Pair<Int, Int> {
+	val scale = minOf(1f, 1920f / maxOf(w, h))
+	return (w * scale).toInt() / 2 * 2 to (h * scale).toInt() / 2 * 2
+}
+
+/** The step of the call volume that is as loud as the media volume. */
+fun callVolume(media: Int, mediaMax: Int, callMax: Int) = if (mediaMax <= 0) callMax else (media * callMax + mediaMax - 1) / mediaMax
+
+/** Voices are much quieter than films on most phones. */
+private const val BOOST = 1.5
+
 /** The voice and video call. Same rules as web/src/call.ts. Runs on the main thread. */
 class CallEngine(private val app: Context, private val api: Api, private val client: RoomClient, private val scope: CoroutineScope) {
 	enum class Phase { No, Joining, Yes }
@@ -72,6 +102,7 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 	/** Someone else is talking, or was a moment ago. Short pauses do not count as silence. */
 	val talking = MutableStateFlow(false)
 	private var lastVoice = 0L
+	private var voiceSince = 0L
 
 	// What each person likes, remembered on this phone.
 	private val prefs = app.getSharedPreferences("call", Context.MODE_PRIVATE)
@@ -123,7 +154,9 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 				if (peers.isNotEmpty()) measure()
 				val now = SystemClock.elapsedRealtime()
 				if (speaking.value.any { volumeOf(it) > 0 }) lastVoice = now
-				talking.value = lastVoice > 0 && now - lastVoice < 1200
+				if (lastVoice == 0L || now - lastVoice >= 1200) voiceSince = 0 else if (voiceSince == 0L) voiceSince = now
+				// Sound without any pause is not speech, but for example the film itself in someone's microphone.
+				talking.value = voiceSince > 0 && now - voiceSince < 12_000
 			}
 		}
 	}
@@ -235,7 +268,7 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 	private fun volumeOf(id: String) = client.members.value.find { it.cid == id }?.let { volumes.value[it.uid] } ?: 1f
 
 	private fun applyVolume(id: String) {
-		peers[id]?.audio?.setVolume(volumeOf(id).toDouble())
+		peers[id]?.audio?.setVolume(volumeOf(id) * BOOST)
 	}
 
 	fun setVolume(uid: String, v: Float) {
@@ -251,7 +284,7 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 		val cams = Camera2Enumerator(app)
 		val name = cams.deviceNames.firstOrNull(cams::isFrontFacing) ?: cams.deviceNames.firstOrNull()
 			?: return onProblem("No camera was found.")
-		startVideo(cams.createCapturer(name, null), screen = false, 640, 480, 24)
+		startVideo(cams.createCapturer(name, null), screen = false, 1280, 720, 30)
 		publish(mine.value.copy(cam = true, screen = false))
 	}
 
@@ -266,19 +299,44 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 		CallService.update(app, mine.value.copy(cam = false, screen = true), granted(Manifest.permission.RECORD_AUDIO)) {
 			if (phase.value != Phase.Yes) return@update
 			try {
-				val m = app.resources.displayMetrics
-				val scale = minOf(1f, 1280f / maxOf(m.widthPixels, m.heightPixels))
+				val (w, h) = display()
 				val cap = ScreenCapturerAndroid(consent, object : MediaProjection.Callback() {
 					override fun onStop() {
 						scope.launch { if (mine.value.screen) clearVideo() }
 					}
 				})
-				startVideo(cap, screen = true, (m.widthPixels * scale).toInt() / 2 * 2, (m.heightPixels * scale).toInt() / 2 * 2, 15)
+				startVideo(cap, screen = true, w, h, 30)
+				shared = w to h
+				displays.registerDisplayListener(turned, main)
 				publish(mine.value.copy(cam = false, screen = true))
 			} catch (e: RuntimeException) {
 				clearVideo()
 				onProblem("Screen sharing could not be started.")
 			}
+		}
+	}
+
+	private val main = Handler(Looper.getMainLooper())
+	private val displays = app.getSystemService(DisplayManager::class.java)
+	private var shared = 0 to 0
+
+	private fun display(): Pair<Int, Int> {
+		val m = DisplayMetrics()
+		@Suppress("DEPRECATION")
+		displays.getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(m)
+		return screenSize(m.widthPixels, m.heightPixels)
+	}
+
+	/** The shared picture turns with the phone. Otherwise a film would be a thin strip in a tall picture. */
+	private val turned = object : DisplayManager.DisplayListener {
+		override fun onDisplayAdded(id: Int) {}
+		override fun onDisplayRemoved(id: Int) {}
+		override fun onDisplayChanged(id: Int) {
+			if (id != Display.DEFAULT_DISPLAY || !mine.value.screen) return
+			val now = display()
+			if (now == shared) return
+			shared = now
+			capturer?.changeCaptureFormat(now.first, now.second, 30)
 		}
 	}
 
@@ -302,6 +360,7 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 
 	private fun stopVideo() {
 		localVideo.value = null
+		displays.unregisterDisplayListener(turned)
 		peers.values.forEach { transceiver(it, MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)?.sender?.setTrack(null, false) }
 		runCatching { capturer?.stopCapture() }
 		capturer?.dispose()
@@ -321,7 +380,11 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 		val s = transceiver(p, MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)?.sender ?: return
 		s.setTrack(video, false)
 		val params = s.parameters
-		params.encodings.firstOrNull()?.maxBitrateBps = if (screen) 1_800_000 else 600_000
+		val q = quality(peers.size, screen)
+		params.encodings.firstOrNull()?.apply {
+			maxBitrateBps = q.bitrate
+			scaleResolutionDownBy = q.shrink
+		}
 		s.parameters = params
 	}
 
@@ -394,6 +457,8 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 			override fun onConnectionChange(s: PeerConnection.PeerConnectionState) {
 				onMain {
 					states.update { it + (id to s) }
+					// One more person means a smaller share for everyone.
+					if (s == PeerConnection.PeerConnectionState.CONNECTED) peers.values.forEach { attachVideo(it) }
 					if (s == PeerConnection.PeerConnectionState.FAILED && peer.caller) scope.launch { guarded { offer(id, peer, true) } }
 				}
 			}
@@ -471,6 +536,7 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 		remoteVideo.update { it - id }
 		states.update { it - id }
 		speaking.update { it - id }
+		if (phase.value == Phase.Yes) peers.values.forEach { attachVideo(it) }
 		scope.launch {
 			delay(100)
 			p.pc.dispose()
@@ -487,15 +553,47 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 		}
 	}
 
-	/** Uses the loudspeaker, unless headphones are connected. */
+	// Android has a volume of its own for calls. People turn up the media volume and wonder why the voices stay quiet.
+	private var media = 0
+	private val volumeWatch = object : ContentObserver(main) {
+		override fun onChange(self: Boolean) {
+			val now = manager.getStreamVolume(AudioManager.STREAM_MUSIC)
+			if (now > media) raiseCallVolume()
+			media = now
+		}
+	}
+
+	private fun raiseCallVolume() {
+		val call = AudioManager.STREAM_VOICE_CALL
+		val music = AudioManager.STREAM_MUSIC
+		val want = callVolume(manager.getStreamVolume(music), manager.getStreamMaxVolume(music), manager.getStreamMaxVolume(call))
+		if (manager.getStreamVolume(call) < want) runCatching { manager.setStreamVolume(call, want, 0) }
+	}
+
+	/** Without this the voices move to the quiet earpiece when headphones are taken off. */
+	private val deviceWatch = object : AudioDeviceCallback() {
+		override fun onAudioDevicesAdded(d: Array<out AudioDeviceInfo>) = pickDevice()
+		override fun onAudioDevicesRemoved(d: Array<out AudioDeviceInfo>) = pickDevice()
+	}
+
 	private fun routeAudio(on: Boolean) {
 		if (!on) {
+			manager.unregisterAudioDeviceCallback(deviceWatch)
+			app.contentResolver.unregisterContentObserver(volumeWatch)
 			if (Build.VERSION.SDK_INT >= 31) manager.clearCommunicationDevice()
 			else @Suppress("DEPRECATION") { manager.isSpeakerphoneOn = false }
 			manager.mode = AudioManager.MODE_NORMAL
 			return
 		}
 		manager.mode = AudioManager.MODE_IN_COMMUNICATION
+		pickDevice()
+		manager.registerAudioDeviceCallback(deviceWatch, main)
+		media = manager.getStreamVolume(AudioManager.STREAM_MUSIC)
+		app.contentResolver.registerContentObserver(Settings.System.CONTENT_URI, true, volumeWatch)
+	}
+
+	/** Uses the loudspeaker, unless headphones are connected. */
+	private fun pickDevice() {
 		if (Build.VERSION.SDK_INT >= 31) {
 			val order = listOf(
 				AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET,
@@ -509,6 +607,11 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 			}
 			@Suppress("DEPRECATION")
 			manager.isSpeakerphoneOn = !headset
+		}
+		// Each device has its own volume, and changing over takes a moment.
+		scope.launch {
+			delay(700)
+			if (phase.value == Phase.Yes) raiseCallVolume()
 		}
 	}
 

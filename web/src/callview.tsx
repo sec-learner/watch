@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import * as call from "./call.ts";
 import { can, cid, members } from "./store.ts";
@@ -5,6 +6,19 @@ import { signal } from "@preact/signals";
 import { Icon, IconButton } from "./ui.tsx";
 
 const settings = signal(false);
+/** Whose picture is shown large. */
+const big = signal("");
+
+/** Which part of the page fills the screen. */
+export const filling = signal<Element | null>(null);
+document.addEventListener("fullscreenchange", () => (filling.value = document.fullscreenElement));
+
+function fullScreen(tile: HTMLElement) {
+	if (document.fullscreenElement) document.exitFullscreen();
+	else if (tile.requestFullscreen) tile.requestFullscreen().catch(() => {});
+	// iPhones can only do this with the video itself.
+	else (tile.querySelector("video") as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null)?.webkitEnterFullscreen?.();
+}
 
 /** Held with the mouse, a finger, or the V key anywhere on the page. */
 function TalkButton() {
@@ -118,7 +132,31 @@ function Video(p: { stream: MediaStream; muted?: boolean; volume: number; hidden
 	return <video ref={ref} autoplay playsInline muted={p.muted || loud} class={`${p.hidden ? "off" : ""}${p.mirror ? " mirror" : ""}${p.fit ? " fit" : ""}`} />;
 }
 
-export function CallTiles() {
+/** Everyone in the call, very small, for the corner of the full screen. The sound comes from the normal tiles. */
+export function MiniTiles() {
+	if (call.active.value !== "yes") return null;
+	return (
+		<div class="mini">
+			{members.value
+				.filter(m => m.call)
+				.map(m => {
+					const own = m.cid === cid.value;
+					const c = own ? call.mine.value : m.call!;
+					const stream = own ? call.localVideo.value : call.remote.value[m.cid];
+					const picture = stream && (c.cam || c.screen);
+					return (
+						<div key={m.cid} class={`tile${call.speaking.value[m.cid] && c.mic ? " talking" : ""}`}>
+							{picture ? <Video stream={stream} muted volume={1} mirror={own && c.cam} fit={c.screen} /> : <span class="initial">{m.name[0]?.toUpperCase()}</span>}
+							<span class="label">{own ? "You" : m.name}</span>
+						</div>
+					);
+				})}
+		</div>
+	);
+}
+
+/** [over] is laid over a picture that fills the screen. */
+export function CallTiles(p: { over: () => ComponentChildren }) {
 	if (call.active.value !== "yes") return null;
 	return (
 		<>
@@ -131,15 +169,25 @@ export function CallTiles() {
 						const c = own ? call.mine.value : m.call!;
 						const stream = own ? call.localVideo.value : call.remote.value[m.cid];
 						const state = call.states.value[m.cid];
+						const picture = !!stream && (c.cam || c.screen);
+						const large = picture && big.value === m.cid;
 						return (
 							<div
 								key={m.cid}
-								class={`tile${call.speaking.value[m.cid] && c.mic ? " talking" : ""}${c.screen ? " wide" : ""}`}
-								onDblClick={e => c.screen && e.currentTarget.requestFullscreen?.()}
+								data-cid={m.cid}
+								class={`tile${call.speaking.value[m.cid] && c.mic ? " talking" : ""}${c.screen ? " wide" : ""}${large ? " big" : ""}`}
+								onDblClick={e => picture && fullScreen(e.currentTarget)}
 							>
 								{/* Stays mounted while the camera is off, because it also plays the voice. */}
-								{stream && <Video stream={stream} muted={own} volume={own ? 1 : call.volumeOf(m.cid)} hidden={!c.cam && !c.screen} mirror={own && c.cam} fit={c.screen} />}
+								{stream && <Video stream={stream} muted={own} volume={own ? 1 : call.volumeOf(m.cid)} hidden={!c.cam && !c.screen} mirror={own && c.cam} fit={c.screen || large} />}
 								{!c.cam && !c.screen && <span class="initial">{m.name[0]?.toUpperCase()}</span>}
+								{picture && (
+									<span class="row tools" onDblClick={e => e.stopPropagation()}>
+										<IconButton icon={large ? "smaller" : "larger"} label={large ? "Make smaller" : "Make larger"} onClick={() => (big.value = large ? "" : m.cid)} />
+										<IconButton icon="full" label="Show on the full screen" onClick={e => fullScreen((e.currentTarget as HTMLElement).closest<HTMLElement>(".tile")!)} />
+									</span>
+								)}
+								{filling.value?.getAttribute("data-cid") === m.cid && p.over()}
 								<span class="label">
 									{!c.mic && <Icon name="micOff" />}
 									{own ? "You" : m.name}

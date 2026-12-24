@@ -160,6 +160,39 @@ try {
 	await until("V released", async () => (await micOff()) === 1);
 	await a.click('[aria-label="Call settings"]');
 
+	// ---- large and sharp pictures ----
+	const theirs = '.tile:has-text("Asha")';
+	const size = () => b.locator(`${theirs} video`).evaluate(v => [v.videoWidth, v.videoHeight, v.clientWidth]);
+	if (!(await a.locator('[aria-label="Turn camera off"]').count())) await a.click('[aria-label="Turn camera on"]');
+	await until("the camera arrives in HD", async () => (await size())[0] === 1280);
+	const small = (await size())[2];
+	await b.click(`${theirs} [aria-label="Make larger"]`);
+	await until("a picture can be made larger", async () => (await size())[2] > small * 1.5);
+	await b.click(`${theirs} [aria-label="Show on the full screen"]`);
+	await until("and fill the screen", () => b.evaluate(() => document.fullscreenElement?.classList.contains("tile")));
+	await b.evaluate(() => document.exitFullscreen());
+	await b.click('.stage [aria-label="Full screen"]');
+	await b.waitForSelector(".stage.full .mini .tile video");
+	await a.click(".tabs >> text=Chat");
+	await a.fill("[name=text]", "over the film");
+	await a.keyboard.press("Enter");
+	await b.waitForSelector('.stage.full .fresh p:has-text("over the film")');
+	console.log("ok  - full screen shows small call pictures and new messages");
+	if (shots) await b.screenshot({ path: join(shots, "full.png") });
+	await b.click('.stage [aria-label="Chat"]');
+	await b.fill(".overchat [name=text]", "answer from full screen");
+	if (shots) await b.screenshot({ path: join(shots, "fullchat.png") });
+	await b.keyboard.press("Enter");
+	await a.waitForSelector('.line:has-text("answer from full screen")');
+	console.log("ok  - and the whole chat opens over the film");
+	await b.click('.stage [aria-label="Full screen"]');
+	await until("leaving full screen puts all away", async () => (await b.locator(".over").count()) === 0);
+	await a.click('[aria-label="Share your screen"]');
+	await until("a shared screen arrives", async () => (await b.locator(`${theirs}.wide.big video.fit`).count()) === 1 && (await size())[0] > 0);
+	if (shots) await b.screenshot({ path: join(shots, "large.png"), fullPage: true });
+	await a.click('[aria-label="Stop sharing"]');
+	await until("and goes away again", async () => (await b.locator(`${theirs} .tools`).count()) === 0);
+
 	await b.click("text=Leave");
 	await until("leaving removes the tile", async () => (await a.locator(".tile").count()) === 1);
 	assert.deepEqual(errors, []);

@@ -29,12 +29,21 @@ export const volumeOf = (id: string) => volumes.value[members.value.find(m => m.
 /** Someone else is talking, or was a moment ago. Short pauses do not count as silence. */
 export const talking = signal(false);
 let quiet: ReturnType<typeof setTimeout> | undefined;
+/** Sound without any pause is not speech, but for example the film itself in someone's microphone. */
+let endless: ReturnType<typeof setTimeout> | undefined;
 effect(() => {
 	if (Object.entries(speaking.value).some(([id, on]) => on && volumeOf(id) > 0)) {
 		clearTimeout(quiet);
 		quiet = undefined;
+		if (endless) return;
 		talking.value = true;
-	} else if (talking.peek()) quiet ??= setTimeout(() => ((quiet = undefined), (talking.value = false)), 1200);
+		endless = setTimeout(() => (talking.value = false), 12_000);
+	} else if (endless)
+		quiet ??= setTimeout(() => {
+			clearTimeout(endless);
+			quiet = endless = undefined;
+			talking.value = false;
+		}, 1200);
 });
 
 // A media element cannot go above 100%, and on iPhones it ignores its volume. Then the sound takes another way.
@@ -52,6 +61,8 @@ interface Peer {
 	stream: MediaStream;
 	gain?: GainNode;
 	early: RTCIceCandidateInit[];
+	/** Changes to the picture wait for each other, the browser refuses two at once. */
+	busy: Promise<void>;
 	stop: () => void;
 }
 type Signal = { sdp?: RTCSessionDescriptionInit; ice?: RTCIceCandidateInit };
@@ -63,6 +74,35 @@ let ice: RTCConfiguration = {};
 let audio: MediaStreamTrack | null = null;
 let video: MediaStreamTrack | null = null;
 let ctx: AudioContext | null = null;
+/** The sound of a shared browser tab, and the track that carries it together with the microphone. */
+let tabSound: MediaStreamTrack | null = null;
+let mix: { track: MediaStreamTrack; stop: () => void } | null = null;
+
+const voice = () => mix?.track ?? audio;
+
+/** Everyone gets the microphone, plus the sound of the shared tab if there is one. */
+function sendVoice(): void {
+	mix?.stop();
+	mix = null;
+	if (tabSound && ctx) {
+		const out = ctx.createMediaStreamDestination();
+		const parts = [tabSound, audio].filter(t => t !== null).map(t => ctx!.createMediaStreamSource(new MediaStream([t])));
+		for (const x of parts) x.connect(out);
+		mix = { track: out.stream.getAudioTracks()[0], stop: () => parts.forEach(x => x.disconnect()) };
+	}
+	for (const p of peers.values()) sender(p, "audio")?.replaceTrack(voice()).catch(() => {});
+}
+
+/**
+ * How good a picture may be. Everyone sends to everyone, so with more people each picture has to be smaller.
+ * The same numbers are in CallEngine.kt.
+ */
+export function quality(others: number, screen: boolean): { maxBitrate: number; scaleResolutionDownBy: number } {
+	const i = Math.min(Math.max(others, 1), 4) - 1;
+	return screen
+		? { maxBitrate: [4_000_000, 2_500_000, 1_500_000, 1_000_000][i], scaleResolutionDownBy: 1 }
+		: { maxBitrate: [2_500_000, 1_500_000, 800_000, 500_000][i], scaleResolutionDownBy: [1, 1, 1.5, 2][i] };
+}
 
 function micError(e: unknown): string {
 	const n = (e as DOMException)?.name;
@@ -80,7 +120,9 @@ async function openMic(): Promise<boolean> {
 		audio = s.getAudioTracks()[0];
 		audio.onended = () => {
 			audio = null;
-			if (active.value === "yes") publish({ mic: false });
+			if (active.value !== "yes") return;
+			sendVoice();
+			publish({ mic: false });
 		};
 		return true;
 	} catch (e) {
@@ -125,7 +167,10 @@ function cleanup(): void {
 	for (const id of [...peers.keys()]) drop(id);
 	audio?.stop();
 	video?.stop();
-	audio = video = null;
+	tabSound?.stop();
+	mix?.stop();
+	mix = null;
+	audio = video = tabSound = null;
 	ctx?.close();
 	ctx = null;
 	localVideo.value = null;
@@ -145,7 +190,7 @@ function sender(p: Peer, kind: "audio" | "video"): RTCRtpSender | undefined {
 export async function toggleMic(): Promise<void> {
 	if (!audio) {
 		if (!(await openMic())) return;
-		for (const p of peers.values()) sender(p, "audio")?.replaceTrack(audio).catch(() => {});
+		sendVoice();
 		return publish({ mic: true });
 	}
 	audio.enabled = !audio.enabled;
@@ -159,7 +204,7 @@ export async function talk(on: boolean): Promise<void> {
 	held = on;
 	if (!audio) {
 		if (!on || !(await openMic())) return;
-		for (const p of peers.values()) sender(p, "audio")?.replaceTrack(audio).catch(() => {});
+		sendVoice();
 	}
 	// Let go while the browser was still asking for the microphone.
 	audio!.enabled = held;
@@ -177,28 +222,44 @@ export function setPushToTalk(on: boolean): void {
 /** Camera and screen share one video slot, so switching never renegotiates. */
 async function setVideo(source: "cam" | "screen" | null): Promise<void> {
 	let next: MediaStreamTrack | null = null;
+	let sound: MediaStreamTrack | null = null;
 	if (source) {
 		try {
 			const s =
 				source === "cam"
 					? await navigator.mediaDevices.getUserMedia({
-							video: { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 24 }, facingMode: "user" },
+							video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, facingMode: "user" },
 						})
-					: await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15 } } });
+					: await navigator.mediaDevices.getDisplayMedia({
+							video: { width: { max: 1920 }, height: { max: 1920 }, frameRate: { ideal: 30 } },
+							audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+							// The sound of the whole computer would send the voices of the others back to them.
+							systemAudio: "exclude",
+							selfBrowserSurface: "exclude",
+						} as DisplayMediaStreamOptions);
 			next = s.getVideoTracks()[0];
+			sound = s.getAudioTracks()[0] ?? null;
 		} catch (e) {
 			// Closing the screen picker is not an error.
 			if (source === "cam" || (e as DOMException)?.name !== "NotAllowedError")
 				toast(`${source === "cam" ? "Camera" : "Screen"}: ${micError(e)}`, true);
 			return;
 		}
-		if (active.value !== "yes") return next.stop();
+		if (active.value !== "yes") {
+			sound?.stop();
+			return next.stop();
+		}
 		next.onended = () => {
 			if (video === next) setVideo(null);
 		};
 	}
 	video?.stop();
 	video = next;
+	if (tabSound || sound) {
+		tabSound?.stop();
+		tabSound = sound;
+		sendVoice();
+	}
 	localVideo.value = next && new MediaStream([next]);
 	publish({ cam: source === "cam", screen: source === "screen" });
 	for (const p of peers.values()) attachVideo(p);
@@ -207,14 +268,18 @@ export const toggleCam = () => setVideo(mine.value.cam ? null : "cam");
 export const toggleScreen = () => setVideo(mine.value.screen ? null : "screen");
 export const canShare = !!navigator.mediaDevices && "getDisplayMedia" in navigator.mediaDevices;
 
-async function attachVideo(p: Peer): Promise<void> {
+function attachVideo(p: Peer): void {
+	p.busy = p.busy.then(() => attach(p));
+}
+
+async function attach(p: Peer): Promise<void> {
 	const s = sender(p, "video");
 	if (!s) return;
 	try {
 		await s.replaceTrack(video);
 		const params = s.getParameters();
 		if (!params.encodings?.length) return;
-		params.encodings[0].maxBitrate = mine.value.screen ? 1_800_000 : 600_000;
+		Object.assign(params.encodings[0], quality(peers.size, mine.value.screen));
 		await s.setParameters(params);
 	} catch {
 		// The connection closed meanwhile.
@@ -224,7 +289,7 @@ async function attachVideo(p: Peer): Promise<void> {
 function create(id: string, caller: boolean): Peer {
 	drop(id);
 	const pc = new RTCPeerConnection(ice);
-	const p: Peer = { pc, caller, stream: new MediaStream(), early: [], stop: () => {} };
+	const p: Peer = { pc, caller, stream: new MediaStream(), early: [], busy: Promise.resolve(), stop: () => {} };
 	peers.set(id, p);
 	const say = (data: Signal) => send({ t: "signal", to: id, data });
 	pc.onicecandidate = e => e.candidate && say({ ice: e.candidate.toJSON() });
@@ -237,6 +302,8 @@ function create(id: string, caller: boolean): Peer {
 	};
 	pc.onconnectionstatechange = () => {
 		states.value = { ...states.value, [id]: pc.connectionState };
+		// One more person means a smaller share for everyone.
+		if (pc.connectionState === "connected") for (const x of peers.values()) attachVideo(x);
 		if (pc.connectionState === "failed" && p.caller) offer(id, p, true).catch(() => {});
 	};
 	return p;
@@ -250,7 +317,7 @@ async function offer(id: string, p: Peer, iceRestart = false): Promise<void> {
 async function call(id: string): Promise<void> {
 	const p = create(id, true);
 	// Both slots exist from the start, even when they are still empty.
-	p.pc.addTransceiver(audio ?? "audio", { direction: "sendrecv" });
+	p.pc.addTransceiver(voice() ?? "audio", { direction: "sendrecv" });
 	p.pc.addTransceiver(video ?? "video", { direction: "sendrecv" });
 	await offer(id, p);
 }
@@ -264,7 +331,7 @@ async function onSignal(id: string, data: Signal): Promise<void> {
 		// Use the slots that the offer brought. Adding our own would leave them unconnected.
 		for (const t of p.pc.getTransceivers()) {
 			t.direction = "sendrecv";
-			await t.sender.replaceTrack(t.receiver.track.kind === "audio" ? audio : video);
+			await t.sender.replaceTrack(t.receiver.track.kind === "audio" ? voice() : video);
 		}
 		await p.pc.setLocalDescription();
 		send({ t: "signal", to: id, data: { sdp: p.pc.localDescription!.toJSON() } });
@@ -287,6 +354,7 @@ function drop(id: string): void {
 	chains.delete(id);
 	p.stop();
 	p.pc.close();
+	for (const x of peers.values()) attachVideo(x);
 	for (const s of [remote, states, speaking] as { value: Record<string, unknown> }[]) {
 		const { [id]: _, ...rest } = s.value;
 		s.value = rest;

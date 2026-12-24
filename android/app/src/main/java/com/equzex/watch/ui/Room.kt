@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -166,12 +167,15 @@ private fun Middle(content: @Composable () -> Unit) = Column(
 private fun InRoom(m: AppModel, r: RoomState, members: List<Member>) {
 	val activity = LocalActivity.current ?: return
 	var full by remember { mutableStateOf(false) }
+	/** Whose picture covers the screen, and whether it is a wide one. */
+	var big by remember { mutableStateOf<String?>(null) }
+	var wide by remember(big) { mutableStateOf(false) }
 	val bare = m.inPip
 	BackHandler(full) { full = false }
-	DisposableEffect(full) {
+	DisposableEffect(full, big, wide) {
 		val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-		if (full) {
-			activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+		if (full || big != null) {
+			if (full || wide) activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
 			bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 			bars.hide(WindowInsetsCompat.Type.systemBars())
 		}
@@ -190,7 +194,7 @@ private fun InRoom(m: AppModel, r: RoomState, members: List<Member>) {
 	}
 
 	val base = Modifier.fillMaxSize().background(if (full || bare) Color.Black else MaterialTheme.colorScheme.background)
-	Column(if (bare) base else base.safeDrawingPadding().imePadding()) {
+	Box { Column(if (bare) base else base.safeDrawingPadding().imePadding()) {
 		if (!full && !bare) Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
 			GlyphButton(Glyph.Back, "Leave the room") { m.home() }
 			Text(
@@ -209,15 +213,18 @@ private fun InRoom(m: AppModel, r: RoomState, members: List<Member>) {
 			// The keyboard needs the space.
 			if (!WindowInsets.isImeVisible) {
 				CallBar(m, r, members)
-				Tiles(m, members)
+				// Two views of the same kind cannot lie on top of each other.
+				if (big == null) Tiles(m, members) { big = it }
 			}
 			Tabs(m, r, members, Modifier.weight(1f))
 		}
 	}
+	big?.let { id -> if (!bare) BigPicture(m, id, members, { wide = it }) { big = null } } }
 }
 
 // ---- player ----
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolean, bare: Boolean, modifier: Modifier, toggleFull: () -> Unit) {
 	val client = m.client
@@ -227,6 +234,7 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 	var drag by remember { mutableStateOf<Float?>(null) }
 	var problem by remember(cur?.id) { mutableStateOf<String?>(null) }
 	var sounds by remember(cur?.id) { mutableStateOf<Sounds?>(null) }
+	var chatting by remember { mutableStateOf(false) }
 
 	Column(modifier) {
 		Box(
@@ -248,12 +256,20 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 				}
 			}
 			if (problem == null) r.ready?.let { Ready(m, it, members, bare) }
+			if (full && !bare) Row(Modifier.fillMaxSize().padding(8.dp), verticalAlignment = Alignment.Bottom) {
+				Box(Modifier.weight(1f).fillMaxHeight()) {
+					if (!chatting) FreshChat(m, Modifier.align(Alignment.BottomStart).fillMaxWidth(.45f))
+					MiniTiles(m, members, Modifier.align(Alignment.BottomEnd))
+				}
+				if (chatting) OverChat(m, Modifier.padding(start = 8.dp))
+			}
 			val floats by client.floats.collectAsStateWithLifecycle()
 			if (!bare) BoxWithConstraints(Modifier.fillMaxSize()) {
 				floats.forEach { f -> key(f.id) { Rising(f, maxWidth.value, maxHeight.value) } }
 			}
 		}
-		if (bare) return@Column
+		// While typing in full screen the keyboard needs the space.
+		if (bare || (full && WindowInsets.isImeVisible)) return@Column
 
 		if (r.play.wait) Text(
 			"This video is still being converted. It continues by itself in a moment.",
@@ -316,6 +332,7 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 						}
 					}
 				}
+				if (full) GlyphButton(Glyph.Chat, "Chat", on = chatting) { chatting = !chatting }
 				GlyphButton(Glyph.Full, "Full screen", onClick = toggleFull)
 			}
 		}
@@ -387,6 +404,7 @@ private fun PlayerBox(m: AppModel, item: QueueItem, progress: (Double, Double) -
 			override fun ended() = client.send("ended") { put("id", item.id) }
 			override fun buffering(on: Boolean) = client.send("status") { put("status", if (on) "buffering" else "ok") }
 			override fun error(message: String) = fail(message)
+			override fun silent() = m.say("This phone cannot play the sound of this video.")
 			override fun sounds(names: List<String>, now: Int) {
 				if (names.size < 2) return languages(null)
 				languages(Sounds(names, now) { i ->
@@ -608,7 +626,7 @@ private fun CallSettings(m: AppModel, members: List<Member>, close: () -> Unit) 
 }
 
 @Composable
-private fun Tiles(m: AppModel, members: List<Member>) {
+private fun Tiles(m: AppModel, members: List<Member>, enlarge: (String) -> Unit) {
 	val call = m.call
 	val phase by call.phase.collectAsStateWithLifecycle()
 	if (phase != CallEngine.Phase.Yes) return
@@ -624,12 +642,16 @@ private fun Tiles(m: AppModel, members: List<Member>) {
 				val c = if (own) mine else p.call!!
 				val track = (if (own) local else remote[p.cid])?.takeIf { c.cam || c.screen }
 				Box(
-					Modifier.size(150.dp, 100.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+					Modifier.size(if (c.screen) 200.dp else 150.dp, if (c.screen) 120.dp else 100.dp).clip(RoundedCornerShape(12.dp))
+						.clickable(track != null, "Show large") { enlarge(p.cid) }.background(MaterialTheme.colorScheme.surfaceContainerHigh)
 						.border(2.dp, if (p.cid in speaking && c.mic) Good else Color.Transparent, RoundedCornerShape(12.dp)),
 					Alignment.Center,
 				) {
 					if (track != null) key(track) { VideoView(call, track, own && c.cam, c.screen) }
 					else Text(p.name.take(1).uppercase(), style = MaterialTheme.typography.headlineMedium)
+					if (track != null) Box(Modifier.align(Alignment.TopEnd).padding(5.dp).background(Color(0xAA000000), RoundedCornerShape(6.dp)).padding(4.dp)) {
+						GlyphIcon(Glyph.Full, 16, Color.White)
+					}
 					Row(
 						Modifier.align(Alignment.BottomStart).padding(5.dp).background(Color(0xAA000000), RoundedCornerShape(6.dp)).padding(horizontal = 5.dp),
 						verticalAlignment = Alignment.CenterVertically,
@@ -648,11 +670,119 @@ private fun Tiles(m: AppModel, members: List<Member>) {
 	}
 }
 
+/** Everyone in the call, very small, over the full screen. */
 @Composable
-private fun VideoView(call: CallEngine, track: VideoTrack, mirror: Boolean, fit: Boolean) = AndroidView(
+private fun MiniTiles(m: AppModel, members: List<Member>, modifier: Modifier) {
+	val call = m.call
+	val phase by call.phase.collectAsStateWithLifecycle()
+	if (phase != CallEngine.Phase.Yes) return
+	val mine by call.mine.collectAsStateWithLifecycle()
+	val local by call.localVideo.collectAsStateWithLifecycle()
+	val remote by call.remoteVideo.collectAsStateWithLifecycle()
+	val speaking by call.speaking.collectAsStateWithLifecycle()
+	Row(modifier, Arrangement.spacedBy(6.dp)) {
+		members.filter { it.call != null }.take(5).forEach { p ->
+			key(p.cid) {
+				val own = p.cid == m.client.cid
+				val c = if (own) mine else p.call!!
+				val track = (if (own) local else remote[p.cid])?.takeIf { c.cam || c.screen }
+				Box(
+					Modifier.size(84.dp, 54.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xAA1A1E27))
+						.border(1.5.dp, if (p.cid in speaking && c.mic) Good else Color.Transparent, RoundedCornerShape(8.dp)),
+					Alignment.Center,
+				) {
+					if (track != null) key(track) { VideoView(call, track, own && c.cam, c.screen) }
+					else Text(p.name.take(1).uppercase(), color = Color.White, style = MaterialTheme.typography.titleMedium)
+					Text(
+						if (own) "You" else p.name,
+						Modifier.align(Alignment.BottomStart).padding(3.dp).background(Color(0xAA000000), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp),
+						color = Color.White, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+					)
+				}
+			}
+		}
+	}
+}
+
+/** New messages float over the picture for a moment. */
+@Composable
+private fun FreshChat(m: AppModel, modifier: Modifier) {
+	val lines by m.client.chat.collectAsStateWithLifecycle()
+	var now by remember { mutableDoubleStateOf(m.client.serverNow().toDouble()) }
+	LaunchedEffect(lines) {
+		while (true) {
+			now = m.client.serverNow().toDouble()
+			delay(1000)
+		}
+	}
+	Column(modifier, Arrangement.spacedBy(4.dp)) {
+		lines.filter { it.uid != null && now - it.at < 8000 }.takeLast(4).forEach { c ->
+			key(c.id) {
+				Text(
+					androidx.compose.ui.text.buildAnnotatedString {
+						pushStyle(androidx.compose.ui.text.SpanStyle(Cyan, fontWeight = FontWeight.Bold))
+						append(c.name.orEmpty())
+						pop()
+						append("  ${c.text}")
+					},
+					Modifier.background(Color(0xAA000000), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
+					color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
+				)
+			}
+		}
+	}
+}
+
+/** The whole chat, see-through, at the side of the full screen. */
+@Composable
+private fun OverChat(m: AppModel, modifier: Modifier) = androidx.compose.material3.Surface(
+	modifier.fillMaxHeight().fillMaxWidth(.4f), RoundedCornerShape(14.dp), MaterialTheme.colorScheme.surface.copy(alpha = .8f), MaterialTheme.colorScheme.onSurface,
+) { ChatTab(m) }
+
+/** One person's camera or shared screen over the whole display. */
+@Composable
+private fun BigPicture(m: AppModel, id: String, members: List<Member>, onWide: (Boolean) -> Unit, close: () -> Unit) {
+	val call = m.call
+	val mine by call.mine.collectAsStateWithLifecycle()
+	val local by call.localVideo.collectAsStateWithLifecycle()
+	val remote by call.remoteVideo.collectAsStateWithLifecycle()
+	val own = id == m.client.cid
+	val p = members.find { it.cid == id }
+	val c = if (own) mine else p?.call
+	val track = (if (own) local else remote[id])?.takeIf { c != null && (c.cam || c.screen) }
+	// The picture ended, or the person left.
+	if (track == null || c == null || p == null) {
+		LaunchedEffect(Unit) { close() }
+		return
+	}
+	BackHandler { close() }
+	Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) { detectTapGestures { } }) {
+		key(track) { VideoView(call, track, own && c.cam, true, onWide) }
+		var chatting by remember { mutableStateOf(false) }
+		Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(8.dp)) {
+			if (chatting) OverChat(m, Modifier.align(Alignment.BottomEnd).padding(top = 60.dp))
+			else FreshChat(m, Modifier.align(Alignment.BottomStart).fillMaxWidth(.6f))
+		}
+		Row(Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp).background(Color(0xAA000000), RoundedCornerShape(22.dp)), verticalAlignment = Alignment.CenterVertically) {
+			androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides Color.White) {
+				Text(if (own) "You" else p.name, Modifier.padding(start = 14.dp), color = Color.White, maxLines = 1)
+				GlyphButton(Glyph.Chat, "Chat", on = chatting) { chatting = !chatting }
+				GlyphButton(Glyph.Close, "Close the large picture", onClick = close)
+			}
+		}
+	}
+}
+
+@Composable
+private fun VideoView(call: CallEngine, track: VideoTrack, mirror: Boolean, fit: Boolean, onWide: (Boolean) -> Unit = {}) = AndroidView(
 	factory = { c ->
 		SurfaceViewRenderer(c).apply {
-			init(call.egl.eglBaseContext, null)
+			init(call.egl.eglBaseContext, object : RendererCommon.RendererEvents {
+				override fun onFirstFrameRendered() {}
+				override fun onFrameResolutionChanged(w: Int, h: Int, turn: Int) {
+					post { onWide(if (turn % 180 == 0) w > h else h > w) }
+				}
+			})
 			setEnableHardwareScaler(true)
 			setZOrderMediaOverlay(true)
 			track.addSink(this)

@@ -190,6 +190,8 @@ test("other video formats become a stream", { skip: noFfmpeg, timeout: 120_000 }
 		"g.ts": ["-c:v", "copy", "-c:a", "aac"],
 		"h.mov": ["-c:v", "mpeg4", "-c:a", "pcm_s16le"],
 		"i.mp4": ["-c", "copy"],
+		// Surround sound is silent on some phones, so it becomes stereo.
+		"j.mp4": ["-c:v", "copy", "-af", "aformat=channel_layouts=5.1", "-c:a", "aac"],
 	};
 	for (const [name, args] of Object.entries(make)) {
 		const file = path.join(dir, name);
@@ -209,10 +211,11 @@ test("other video formats become a stream", { skip: noFfmpeg, timeout: 120_000 }
 		assert.match(await list.text(), /#EXT-X-ENDLIST/, name);
 		const out = path.join(dir, `${name}.out.mp4`);
 		fs.writeFileSync(out, Buffer.from(await (await fetch(`${base}/media/${id}.m4s`)).arrayBuffer()));
-		const info = execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_name:format=duration", "-of", "default=nw=1:nk=1", out]).toString().trim().split("\n");
+		const info = execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_name,channels:format=duration", "-of", "default=nw=1:nk=1", out]).toString().trim().split("\n");
 		assert.equal(info[0], "h264", name);
 		assert.equal(info[1], "aac", name);
-		assert.ok(Math.abs(Number(info[2]) - 3) < 0.6, `${name}: ${info[2]} s`);
+		assert.ok(Number(info[2]) <= 2, name);
+		assert.ok(Math.abs(Number(info[3]) - 3) < 0.6, `${name}: ${info[3]} s`);
 	}
 	assert.deepEqual(fs.readdirSync(path.join(process.env.DATA_DIR!, "media")).filter(f => /\.(part|mkv|avi|wmv)$/.test(f)), []);
 

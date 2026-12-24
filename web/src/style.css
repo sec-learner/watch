@@ -96,8 +96,25 @@ details[open] summary { margin-bottom: 1rem; }
 .pill { border: 1px solid currentColor; border-radius: 99px; padding: 0 .7rem; font-size: .82rem; }
 .stage { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; display: flex; flex-direction: column; }
 .frame { position: relative; aspect-ratio: 16 / 9; max-height: calc(100dvh - 260px); min-height: 200px; background: #000; }
-.stage:fullscreen { border: 0; border-radius: 0; }
-.stage:fullscreen .frame { flex: 1; max-height: none; aspect-ratio: auto; }
+.stage.full { border: 0; border-radius: 0; }
+.stage.full .frame { flex: 1; max-height: none; min-height: 0; aspect-ratio: auto; }
+.stage.cover { position: fixed; inset: 0; z-index: 8; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+/* Lies over the video, but clicks go through to it. Ends above the controls. */
+.over { position: absolute; z-index: 2; inset: .6rem .6rem 96px; pointer-events: none; }
+.mini { position: absolute; right: 0; bottom: 0; display: flex; gap: .35rem; max-width: 55%; overflow: hidden; }
+.mini .tile { width: 104px; flex: none; border-radius: 9px; opacity: .92; }
+.mini .initial { font-size: 1.2rem; }
+.mini .label { font-size: .65rem; left: .2rem; bottom: .2rem; }
+.chatting .mini { right: min(330px, 46vw); }
+.fresh { position: absolute; left: .3rem; bottom: .3rem; max-width: 42%; display: flex; flex-direction: column; align-items: flex-start; gap: .3rem; pointer-events: none; color: #fff; overflow-wrap: anywhere; }
+.fresh p { margin: 0; padding: .25rem .65rem; border-radius: 12px; background: #000a; animation: fresh 8s forwards; }
+.fresh b { color: #22d3ee; }
+@keyframes fresh { from { opacity: 0; transform: translateY(12px); } 4% { opacity: 1; transform: none; } 88% { opacity: 1; } to { opacity: 0; } }
+.overchat { position: absolute; right: 0; top: 0; bottom: 0; width: min(320px, 45vw); display: flex; flex-direction: column; pointer-events: auto; background: color-mix(in srgb, var(--panel) 80%, transparent); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; z-index: 2; text-align: left; }
+.overbtn { position: absolute; z-index: 3; right: .35rem; top: 48px; }
+.overbtn .ib { background: #000a; color: #fff; }
+.tile > .overchat { top: 96px; right: .6rem; bottom: .6rem; }
+.tile > .fresh { left: .8rem; bottom: 2.6rem; }
 .mount, .mount > * { position: absolute; inset: 0; width: 100%; height: 100%; }
 .mount video { object-fit: contain; }
 .vimeo iframe { width: 100%; height: 100%; }
@@ -167,6 +184,11 @@ progress { width: 70px; accent-color: var(--violet); }
 .tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .tile video.off { visibility: hidden; }
 .tile video.mirror { transform: scaleX(-1); }
+.tile.big { grid-column: 1 / -1; order: -1; aspect-ratio: 16 / 9; max-height: 82dvh; width: 100%; }
+.tile:fullscreen { border: 0; border-radius: 0; max-height: none; }
+.tile:fullscreen video { object-fit: contain; background: #000; }
+.tools { position: absolute; z-index: 1; right: .35rem; top: .35rem; gap: .25rem; }
+.tools .ib { width: 34px; min-height: 34px; background: #000a; color: #fff; border-radius: 9px; }
 .tile video.fit { object-fit: contain; background: #000; }
 .initial { font: 600 2rem "Space Grotesk Variable", sans-serif; }
 .label { position: absolute; left: .4rem; bottom: .4rem; max-width: calc(100% - .8rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: #000a; color: #fff; border-radius: 7px; padding: 0 .45rem; font-size: .8rem; }

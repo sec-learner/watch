@@ -22,8 +22,6 @@ export const CONVERTED = Object.keys(READERS);
 // The file comes from a visitor: read it as what it claims to be, and never let it open other addresses.
 const input = (ext: string) => ["-protocol_whitelist", "file", "-f", READERS[ext] ?? MAYBE[ext]];
 const COPY_VIDEO = ["h264", "hevc", "av1", "vp9"];
-const COPY_AUDIO = ["aac"];
-const PLAYS_AUDIO = [...COPY_AUDIO, "mp3", "opus", "flac"];
 const MAX_MS = 6 * 3_600_000;
 const MAX_SOUNDS = 6;
 
@@ -32,6 +30,8 @@ interface Stream {
 	codec_type: string;
 	codec_name?: string;
 	pix_fmt?: string;
+	profile?: string;
+	channels?: number;
 	width?: number;
 	height?: number;
 	disposition?: { default?: number; attached_pic?: number };
@@ -46,6 +46,9 @@ export const canConvert: Promise<boolean> = Promise.all([run("ffmpeg", ["-versio
 
 const tenBit = (v: Stream) => /p1[02]/.test(v.pix_fmt ?? "");
 const canCopy = (v: Stream) => COPY_VIDEO.includes(v.codec_name ?? "") && !(v.codec_name === "h264" && tenBit(v));
+
+/** Stereo AAC of the usual kinds is the one sound every phone and browser plays. Surround sound stays silent on some. */
+const canCopySound = (s: Stream) => s.codec_name === "aac" && (s.channels ?? 2) <= 2 && ["LC", "HE-AAC", "HE-AACv2"].includes(s.profile ?? "LC");
 
 /** The main sound comes first. */
 function pick(streams: Stream[]): { video?: Stream; sounds: Stream[] } {
@@ -90,7 +93,7 @@ export function plan(streams: Stream[]): string[] {
 		...(video.codec_name === "hevc" ? ["-tag:v", "hvc1"] : []),
 		...sounds.flatMap((s, i) => [
 			"-map", `0:${s.index}`,
-			...(COPY_AUDIO.includes(s.codec_name ?? "")
+			...(canCopySound(s)
 				? [`-c:a:${i}`, "copy", `-bsf:a:${i}`, "aac_adtstoasc"]
 				: [`-c:a:${i}`, "aac", `-ac:a:${i}`, "2", `-b:a:${i}`, "160k"]),
 		]),
@@ -118,7 +121,7 @@ export async function needsConversion(file: string, ext: string): Promise<boolea
 	try {
 		const { video, sounds } = pick((await probe(file, ext)).streams ?? []);
 		// Browsers cannot switch between the languages inside an MP4, only between those of a stream.
-		return !!video && (!canCopy(video) || sounds.length > 1 || sounds.some(s => !PLAYS_AUDIO.includes(s.codec_name ?? "")));
+		return !!video && (!canCopy(video) || sounds.length > 1 || sounds.some(s => !canCopySound(s) && s.codec_name !== "mp3"));
 	} catch {
 		return false;
 	}
