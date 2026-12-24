@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.database.ContentObserver
 import android.hardware.display.DisplayManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -14,7 +13,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Display
 import androidx.core.content.ContextCompat
@@ -157,6 +155,8 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 			while (true) {
 				delay(400)
 				if (peers.isNotEmpty()) measure()
+				// Android does not reliably tell when a volume was changed, so look.
+				if (phase.value == Phase.Yes) followMedia()
 				val now = SystemClock.elapsedRealtime()
 				if (speaking.value.any { volumeOf(it) > 0 }) {
 					if (now - lastVoice > 700) voiceSince = now
@@ -562,12 +562,10 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 
 	// Android has a volume of its own for calls. People turn up the media volume and wonder why the voices stay quiet.
 	private var media = 0
-	private val volumeWatch = object : ContentObserver(main) {
-		override fun onChange(self: Boolean) {
-			val now = manager.getStreamVolume(AudioManager.STREAM_MUSIC)
-			if (now > media) raiseCallVolume()
-			media = now
-		}
+	private fun followMedia() {
+		val now = manager.getStreamVolume(AudioManager.STREAM_MUSIC)
+		if (now > media) raiseCallVolume()
+		media = now
 	}
 
 	private fun raiseCallVolume() {
@@ -586,7 +584,6 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 	private fun routeAudio(on: Boolean) {
 		if (!on) {
 			manager.unregisterAudioDeviceCallback(deviceWatch)
-			app.contentResolver.unregisterContentObserver(volumeWatch)
 			if (Build.VERSION.SDK_INT >= 31) manager.clearCommunicationDevice()
 			else @Suppress("DEPRECATION") { manager.isSpeakerphoneOn = false }
 			manager.mode = AudioManager.MODE_NORMAL
@@ -596,7 +593,6 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 		pickDevice()
 		manager.registerAudioDeviceCallback(deviceWatch, main)
 		media = manager.getStreamVolume(AudioManager.STREAM_MUSIC)
-		app.contentResolver.registerContentObserver(Settings.System.CONTENT_URI, true, volumeWatch)
 	}
 
 	/** Uses the loudspeaker, unless headphones are connected. */
