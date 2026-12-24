@@ -54,6 +54,15 @@ const fixed = (() => {
 })();
 export const boosted = (v: number) => v > 1 || (fixed && v !== 1);
 
+/**
+ * Pictures start at a good quality. By itself the browser begins very low and takes a minute to find out that there is room for more.
+ * The same is in CallEngine.kt.
+ */
+export const quickStart = (d: RTCSessionDescriptionInit): RTCSessionDescriptionInit => ({
+	type: d.type,
+	sdp: d.sdp?.replace(/^a=rtpmap:(\d+) (?:VP8|VP9|H264|AV1)\/90000\r?$/gm, (line, n) => `${line.trimEnd()}\r\na=fmtp:${n} x-google-start-bitrate=1500\r`),
+});
+
 interface Peer {
 	pc: RTCPeerConnection;
 	/** The side that made the first offer also repairs the connection. */
@@ -327,7 +336,7 @@ async function onSignal(id: string, data: Signal): Promise<void> {
 	let p = peers.get(id);
 	if (data.sdp?.type === "offer") {
 		p ??= create(id, false);
-		await p.pc.setRemoteDescription(data.sdp);
+		await p.pc.setRemoteDescription(quickStart(data.sdp));
 		// Use the slots that the offer brought. Adding our own would leave them unconnected.
 		for (const t of p.pc.getTransceivers()) {
 			t.direction = "sendrecv";
@@ -337,7 +346,7 @@ async function onSignal(id: string, data: Signal): Promise<void> {
 		send({ t: "signal", to: id, data: { sdp: p.pc.localDescription!.toJSON() } });
 		attachVideo(p);
 	} else if (data.sdp && p) {
-		await p.pc.setRemoteDescription(data.sdp);
+		await p.pc.setRemoteDescription(quickStart(data.sdp));
 		attachVideo(p);
 	} else if (data.ice && p) {
 		if (!p.pc.remoteDescription) p.early.push(data.ice);

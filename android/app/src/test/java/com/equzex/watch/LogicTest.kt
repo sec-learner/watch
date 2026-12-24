@@ -2,6 +2,7 @@ package com.equzex.watch
 
 import com.equzex.watch.call.callVolume
 import com.equzex.watch.call.quality
+import com.equzex.watch.call.quickStart
 import com.equzex.watch.call.screenSize
 import com.equzex.watch.net.AppJson
 import com.equzex.watch.net.Playback
@@ -73,6 +74,11 @@ class LogicTest {
 		assertEquals(2_500_000, quality(0, false).bitrate)
 		assertEquals(2.0, quality(9, false).shrink, 0.0)
 	}
+
+	@Test fun picturesStartWell() = assertEquals(
+		"a=rtpmap:111 opus/48000/2\r\na=rtpmap:96 VP8/90000\r\na=fmtp:96 x-google-start-bitrate=1500\r\na=x\r\n",
+		quickStart("a=rtpmap:111 opus/48000/2\r\na=rtpmap:96 VP8/90000\r\na=x\r\n"),
+	)
 
 	@Test fun callIsAsLoudAsMedia() {
 		assertEquals(7, callVolume(15, 15, 7))

@@ -380,13 +380,13 @@ function Stage() {
 						</button>
 					</div>
 				)}
+				{full && (
+					<div class={`over${chatting.value ? " chatting" : ""}`}>
+						<MiniTiles />
+						<OverChat open={chatting.value} />
+					</div>
+				)}
 			</div>
-			{full && (
-				<div class={`over${chatting.value ? " chatting" : ""}`}>
-					<MiniTiles />
-					<OverChat open={chatting.value} />
-				</div>
-			)}
 			<div class="floats" aria-hidden="true">
 				{st.floats.value.map(f => (
 					<span key={f.id} style={{ left: `${f.x}%` }}>

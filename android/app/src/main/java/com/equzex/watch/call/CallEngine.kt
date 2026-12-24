@@ -77,6 +77,11 @@ fun quality(others: Int, screen: Boolean): Quality {
 	else Quality(listOf(2_500_000, 1_500_000, 800_000, 500_000)[i], listOf(1.0, 1.0, 1.5, 2.0)[i])
 }
 
+private val VIDEO_KIND = Regex("""(?m)^a=rtpmap:(\d+) (?:VP8|VP9|H264|AV1)/90000""")
+
+/** Pictures start at a good quality, instead of very low and slowly getting better. The same is in web/src/call.ts. */
+fun quickStart(sdp: String) = VIDEO_KIND.replace(sdp) { "${it.value}\r\na=fmtp:${it.groupValues[1]} x-google-start-bitrate=1500" }
+
 /** The size of a shared screen: at most Full HD, with even numbers. */
 fun screenSize(w: Int, h: Int): Pair<Int, Int> {
 	val scale = minOf(1f, 1920f / maxOf(w, h))
@@ -510,7 +515,7 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 		}
 		val s = data["sdp"]?.jsonObject ?: return
 		val type = SessionDescription.Type.fromCanonicalForm(s.getValue("type").jsonPrimitive.content)
-		sdp { p.pc.setRemoteDescription(it, SessionDescription(type, s.getValue("sdp").jsonPrimitive.content)) }
+		sdp { p.pc.setRemoteDescription(it, SessionDescription(type, quickStart(s.getValue("sdp").jsonPrimitive.content))) }
 		if (peers[id] !== p) return
 		if (type == SessionDescription.Type.OFFER) {
 			// Use the slots that the offer brought. Adding our own would leave them unconnected.

@@ -171,6 +171,20 @@ try {
 	await b.click(`${theirs} [aria-label="Show on the full screen"]`);
 	await until("and fill the screen", () => b.evaluate(() => document.fullscreenElement?.classList.contains("tile")));
 	await b.evaluate(() => document.exitFullscreen());
+	// Held sideways, on an iPhone: it has no full screen for pages, so the player covers the page instead.
+	const upright = b.viewportSize();
+	await b.setViewportSize({ width: 844, height: 390 });
+	await b.evaluate(() => (document.querySelector(".stage").requestFullscreen = undefined));
+	await b.click('.stage [aria-label="Full screen"]');
+	await b.waitForSelector(".stage.cover .mini .tile video");
+	const covers = await b.locator(".stage").boundingBox();
+	assert.deepEqual([covers.x, covers.y, covers.width, covers.height], [0, 0, 844, 390]);
+	if (shots) await b.waitForTimeout(700).then(() => b.screenshot({ path: join(shots, "iphone.png") }));
+	await b.click('.stage [aria-label="Full screen"]');
+	await b.evaluate(() => delete document.querySelector(".stage").requestFullscreen);
+	await b.setViewportSize(upright);
+	console.log("ok  - an iPhone gets a full screen too");
+
 	await b.click('.stage [aria-label="Full screen"]');
 	await b.waitForSelector(".stage.full .mini .tile video");
 	await a.click(".tabs >> text=Chat");
@@ -178,6 +192,10 @@ try {
 	await a.keyboard.press("Enter");
 	await b.waitForSelector('.stage.full .fresh p:has-text("over the film")');
 	console.log("ok  - full screen shows small call pictures and new messages");
+	const box = s => b.locator(s).first().boundingBox();
+	const [film, bar, mini] = [await box(".stage.full .frame"), await box(".stage.full .controls"), await box(".mini .tile")];
+	assert.ok(film.height + bar.height > (await b.evaluate(() => innerHeight)) - 5, "the film uses all the space");
+	assert.ok(mini.y + mini.height <= bar.y, "the call pictures are above the controls");
 	if (shots) await b.screenshot({ path: join(shots, "full.png") });
 	await b.click('.stage [aria-label="Chat"]');
 	await b.fill(".overchat [name=text]", "answer from full screen");
