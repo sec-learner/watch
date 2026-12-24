@@ -158,10 +158,12 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 				delay(400)
 				if (peers.isNotEmpty()) measure()
 				val now = SystemClock.elapsedRealtime()
-				if (speaking.value.any { volumeOf(it) > 0 }) lastVoice = now
-				if (lastVoice == 0L || now - lastVoice >= 1200) voiceSince = 0 else if (voiceSince == 0L) voiceSince = now
-				// Sound without any pause is not speech, but for example the film itself in someone's microphone.
-				talking.value = voiceSince > 0 && now - voiceSince < 12_000
+				if (speaking.value.any { volumeOf(it) > 0 }) {
+					if (now - lastVoice > 700) voiceSince = now
+					lastVoice = now
+				}
+				// Speech has little pauses. Sound without any is for example the film itself in someone's microphone.
+				talking.value = lastVoice > 0 && now - lastVoice < 1200 && lastVoice - voiceSince < 12_000
 			}
 		}
 	}

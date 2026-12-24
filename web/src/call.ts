@@ -29,21 +29,25 @@ export const volumeOf = (id: string) => volumes.value[members.value.find(m => m.
 /** Someone else is talking, or was a moment ago. Short pauses do not count as silence. */
 export const talking = signal(false);
 let quiet: ReturnType<typeof setTimeout> | undefined;
-/** Sound without any pause is not speech, but for example the film itself in someone's microphone. */
+let pause: ReturnType<typeof setTimeout> | undefined;
+/** Speech has little pauses. Sound without any is for example the film itself in someone's microphone, and does not count for long. */
 let endless: ReturnType<typeof setTimeout> | undefined;
 effect(() => {
 	if (Object.entries(speaking.value).some(([id, on]) => on && volumeOf(id) > 0)) {
 		clearTimeout(quiet);
-		quiet = undefined;
+		clearTimeout(pause);
+		quiet = pause = undefined;
 		if (endless) return;
 		talking.value = true;
 		endless = setTimeout(() => (talking.value = false), 12_000);
-	} else if (endless)
-		quiet ??= setTimeout(() => {
+		return;
+	}
+	if (endless)
+		pause ??= setTimeout(() => {
 			clearTimeout(endless);
-			quiet = endless = undefined;
-			talking.value = false;
-		}, 1200);
+			pause = endless = undefined;
+		}, 300);
+	if (talking.peek()) quiet ??= setTimeout(() => ((quiet = undefined), (talking.value = false)), 1200);
 });
 
 // A media element cannot go above 100%, and on iPhones it ignores its volume. Then the sound takes another way.
