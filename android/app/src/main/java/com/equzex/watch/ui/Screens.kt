@@ -323,7 +323,7 @@ private fun SignIn(m: AppModel) = Panel {
 	var email by remember { mutableStateOf("") }
 	var password by remember { mutableStateOf("") }
 	Heading("Account")
-	Dim("Optional. It keeps your rooms and uploaded videos.")
+	Dim("Optional. It keeps your rooms and uploaded videos, also the ones you made as a guest.")
 	Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
 		FilterChip(tab == "in", { tab = "in" }, { Text("Sign in") })
 		FilterChip(tab == "up", { tab = "up" }, { Text("Create account") })
