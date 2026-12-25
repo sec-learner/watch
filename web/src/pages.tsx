@@ -1,7 +1,9 @@
 import { useEffect, useState } from "preact/hooks";
 import type { RoomSummary, Upload, Visibility } from "../../shared/protocol.ts";
 import { api, info, me } from "./api.ts";
-import { Field, Form, go, Icon, Link, oops, THEMES, theme, toast, WhoCanJoin } from "./ui.tsx";
+import { MySettings } from "./prefs-panel.tsx";
+import { copy, pickUpload, running, watch } from "./uploads.tsx";
+import { Field, Form, go, Icon, Link, oops, toast, WhoCanJoin } from "./ui.tsx";
 
 /** The path of a room, from a link or a code. Keeps the invite of a private room. */
 const roomPath = (s: string) => {
@@ -70,6 +72,9 @@ export function HomePage() {
 						<input name="room" placeholder="Room link or code" aria-label="Room link or code" />
 						<button>Join</button>
 					</form>
+					<button class="row big" disabled={running()} onClick={pickUpload}>
+						<Icon name="upload" /> Upload a video
+					</button>
 				</div>
 			</section>
 
@@ -159,14 +164,8 @@ export function AccountPage() {
 				</Form>
 			</section>
 			<section class="panel">
-				<h2>Theme</h2>
-				<div class="seg">
-					{THEMES.map(t => (
-						<button key={t} class={theme.value === t ? "on" : ""} onClick={() => (theme.value = t)}>
-							{t[0].toUpperCase() + t.slice(1)}
-						</button>
-					))}
-				</div>
+				<h2>Your settings</h2>
+				<MySettings />
 			</section>
 			{u.account ? (
 				<>
@@ -204,7 +203,7 @@ export function AccountPage() {
 			) : (
 				<section class="panel">
 					<h2>Account</h2>
-					<p class="dim">Optional. It keeps your rooms and uploaded videos.</p>
+					<p class="dim">Optional. It keeps your rooms and uploaded videos, also the ones you made as a guest.</p>
 					<div class="seg">
 						<button class={tab === "in" ? "on" : ""} onClick={() => setTab("in")}>
 							Sign in
@@ -270,14 +269,22 @@ function Library() {
 		<section class="panel">
 			<h2>Your videos</h2>
 			{list?.length ? (
-				<ul class="list">
+				<ul class="list videos">
 					{list.map(u => (
-						<li key={u.id} class="row">
+						<li key={u.id} class="row wrap">
 							<span class="thumb">{u.thumb && <img src={u.thumb} alt="" loading="lazy" />}</span>
 							<a class="grow clip" href={u.url} target="_blank" rel="noreferrer">
 								{u.name}
 							</a>
-							<small>{Math.ceil(u.size / 1024 ** 2)} MB</small>
+							<small title={new Date(u.created).toLocaleString()}>
+								{Math.ceil(u.size / 1024 ** 2)} MB · {new Date(u.created).toLocaleDateString()}
+							</small>
+							<button class="quiet" onClick={() => watch(u).catch(oops)}>
+								Watch
+							</button>
+							<button class="quiet" onClick={() => copy(u.url)}>
+								Copy link
+							</button>
 							<button
 								class="quiet"
 								onClick={() => confirm(`Delete “${u.name}”?`) && api.deleteUpload(u.id).then(load, oops)}
@@ -288,7 +295,7 @@ function Library() {
 					))}
 				</ul>
 			) : (
-				<p class="dim">{list ? "Videos you upload in a room are kept here." : "Loading…"}</p>
+				<p class="dim">{list ? "Videos you upload are kept here." : "Loading…"}</p>
 			)}
 		</section>
 	);

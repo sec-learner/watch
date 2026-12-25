@@ -15,12 +15,13 @@ export class ApiError extends Error {
 	}
 }
 
-async function raw(method: string, url: string, body?: BodyInit, type?: string): Promise<any> {
+async function raw(method: string, url: string, body?: BodyInit, type?: string, signal?: AbortSignal): Promise<any> {
 	let r: Response;
 	try {
 		r = await fetch(url, {
 			method,
 			body,
+			signal,
 			headers: { authorization: `Bearer ${token()}`, ...(type && { "content-type": type }) },
 		});
 	} catch {
@@ -77,15 +78,23 @@ export const api = {
 	resolve: (url: string): Promise<Media[]> => json("GET", `/api/resolve?url=${encodeURIComponent(url)}`),
 	search: (q: string): Promise<Media[]> => json("GET", `/api/search?q=${encodeURIComponent(q)}`),
 	drive: (id: string | null, key?: string): Promise<{ url: string }> => json("POST", "/api/drive", { id, key }),
-	segments: (id: string): Promise<[number, number][]> => json("GET", `/api/segments/${id}`),
+	segments: (id: string, kinds: readonly string[]): Promise<[number, number][]> => json("GET", `/api/segments/${id}?kinds=${kinds}`),
 	ice: (): Promise<RTCConfiguration> => json("GET", "/api/ice"),
 	uploads: (): Promise<Upload[]> => json("GET", "/api/uploads"),
 	deleteUpload: (id: string) => json("DELETE", `/api/uploads/${id}`),
 	subtitles: (text: string): Promise<{ url: string }> => raw("POST", "/api/uploads/subtitles", text, "text/plain"),
 };
 
-/** Sends a file in chunks. After a dropped connection it asks how much arrived and continues. */
-export async function uploadFile(file: File, progress: (done: number, converting: boolean) => void, stop: AbortSignal): Promise<Upload> {
+export interface UploadControl {
+	progress: (done: number, converting: boolean) => void;
+	stop: AbortSignal;
+	/** Aborted while the upload is paused. */
+	paused: () => AbortSignal;
+	resumed: () => Promise<void>;
+}
+
+/** Sends a file in chunks. After a dropped connection or a pause it asks how much arrived and continues. */
+export async function uploadFile(file: File, { progress, stop, paused, resumed }: UploadControl): Promise<Upload> {
 	const cfg = info.value ?? (await api.info());
 	const base = cfg.uploadBase;
 	const { id } = await json("POST", `${base}/api/uploads`, { name: file.name, size: file.size });
@@ -96,13 +105,17 @@ export async function uploadFile(file: File, progress: (done: number, converting
 			json("DELETE", `${base}/api/uploads/${id}`).catch(() => {});
 			throw new ApiError(0, "Upload cancelled.");
 		}
+		if (at < file.size && paused().aborted) {
+			await resumed();
+			continue;
+		}
 		try {
 			const url = `${base}/api/uploads/${id}`;
 			// Everything has arrived: the server may still be turning it into an MP4.
 			const r: UploadState =
 				at >= file.size
 					? await json("GET", url)
-					: await raw("PUT", `${url}?offset=${at}`, file.slice(at, at + cfg.chunk), "application/octet-stream");
+					: await raw("PUT", `${url}?offset=${at}`, file.slice(at, at + cfg.chunk), "application/octet-stream", AbortSignal.any([stop, paused()]));
 			at = r.offset;
 			failures = 0;
 			if (r.upload) return r.upload;
@@ -110,8 +123,11 @@ export async function uploadFile(file: File, progress: (done: number, converting
 			if (r.converting !== undefined) await new Promise(f => setTimeout(f, 1500));
 		} catch (e) {
 			const s = (e as ApiError).status;
-			if ((s && s !== 409 && s < 500) || ++failures > 8) throw e;
-			await new Promise(f => setTimeout(f, Math.min(1000 * 2 ** failures, 15_000)));
+			// Not a failure: we hung up ourselves. Part of the chunk may have arrived.
+			if (paused().aborted) await resumed();
+			else if (stop.aborted) continue;
+			else if ((s && s !== 409 && s < 500) || ++failures > 8) throw e;
+			else await new Promise(f => setTimeout(f, Math.min(1000 * 2 ** failures, 15_000)));
 			at = await json("GET", `${base}/api/uploads/${id}`).then(r => r.offset, () => at);
 		}
 	}

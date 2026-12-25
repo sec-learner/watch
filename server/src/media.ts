@@ -1,4 +1,4 @@
-import type { Media, MediaKind } from "../../shared/protocol.ts";
+import { DEFAULT_SKIP, type Media, type MediaKind, SKIP_KINDS } from "../../shared/protocol.ts";
 import { cleanText } from "./auth.ts";
 import { config } from "./config.ts";
 import { driveType, driveUrl } from "./drive.ts";
@@ -337,6 +337,7 @@ export function cleanMedia(m: any): Media | null {
 	else if (["file", "hls", "dash"].includes(m.kind)) ref = isOwnMedia(m.ref) ? m.ref : httpsUrl(m.ref);
 	if (!ref) return null;
 	const d = Number(m.duration);
+	const at = Math.floor(Number(m.start));
 	return {
 		// Converted uploads are streams, whatever the app calls them.
 		kind: isOwnMedia(ref) && ref.endsWith(".m3u8") ? "hls" : m.kind,
@@ -344,16 +345,25 @@ export function cleanMedia(m: any): Media | null {
 		title: cleanText(m.title, 200) || "Untitled",
 		thumb: httpsUrl(m.thumb),
 		duration: d > 0 && d < 1_000_000 ? d : undefined,
+		start: at > 0 && at < 1_000_000 ? at : undefined,
 	};
 }
 
 export type Segment = [start: number, end: number];
 
-/** Sponsor segments from the SponsorBlock community database (CC BY-NC-SA 4.0). */
-export async function segments(id: string): Promise<Segment[]> {
-	if (!YT_ID.test(id)) return [];
+/** The time in links such as youtu.be/…?t=1m30s, in seconds. */
+export function startTime(link: string): number | undefined {
+	const t = /[?&#](?:t|start)=([\dhms]+)/.exec(link)?.[1] ?? "";
+	const [, h, m, s] = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/.exec(t) ?? [];
+	return Number(h ?? 0) * 3600 + Number(m ?? 0) * 60 + Number(s ?? 0) || undefined;
+}
+
+/** Segments to skip, from the SponsorBlock community database (CC BY-NC-SA 4.0). */
+export async function segments(id: string, wanted?: string): Promise<Segment[]> {
+	const kinds = wanted === undefined ? DEFAULT_SKIP : SKIP_KINDS.filter(k => wanted.split(",").includes(k));
+	if (!YT_ID.test(id) || !kinds.length) return [];
 	const r = await fetch(
-		`https://sponsor.ajay.app/api/skipSegments?videoID=${id}&categories=["sponsor","selfpromo","interaction"]`,
+		`https://sponsor.ajay.app/api/skipSegments?videoID=${id}&categories=${encodeURIComponent(JSON.stringify(kinds))}`,
 		{ signal: AbortSignal.timeout(5000) },
 	);
 	if (!r.ok) return [];

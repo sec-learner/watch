@@ -81,7 +81,7 @@ try {
 	await a.waitForSelector(".roomhead >> text=Save", { state: "detached" });
 	await b.click(".roomhead >> text=Save");
 	await b.waitForSelector(".roomhead >> text=Saved");
-	await a.click(".tabs >> text=Room");
+	await a.click(".tabs >> text=Settings");
 	await a.waitForSelector("text=Allowed to come in");
 	await shot(a, "p-settings");
 	await b.goto(base);

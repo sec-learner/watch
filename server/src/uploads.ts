@@ -5,7 +5,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { Readable } from "node:stream";
-import type { Upload, UploadState } from "../../shared/protocol.ts";
+import type { Media, Upload, UploadState } from "../../shared/protocol.ts";
 import { cleanText, type Session } from "./auth.ts";
 import { config } from "./config.ts";
 import { CONVERTED, canConvert, enough, headStart, needsConversion, type Progress, thumbnail, toStream } from "./convert.ts";
@@ -40,6 +40,8 @@ const q = {
 	noThumb: db.prepare("SELECT * FROM uploads WHERE thumb = 0 AND done = 1 AND ext != 'vtt'"),
 	old: db.prepare("SELECT * FROM uploads WHERE expires < ?"),
 	used: db.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM uploads WHERE uid = ?"),
+	guest: db.prepare("SELECT * FROM uploads WHERE uid = ? ORDER BY created"),
+	claim: db.prepare("UPDATE uploads SET uid = ?, expires = ? WHERE id = ?"),
 	total: db.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM uploads"),
 };
 const PLAYABLE = ["mp4", "m4v", "webm", "mov", "mkv", "mp3", "m4a"];
@@ -114,11 +116,21 @@ async function state(r: Row): Promise<UploadState> {
 	return { offset: (await fsp.stat(partPath(r))).size };
 }
 
+function rowOf(url: string): Row | undefined {
+	const id = isOwnMedia(url) && /\/([0-9a-f-]{24,36})\.\w+$/.exec(url)?.[1];
+	return id ? (q.get.get(id) as unknown as Row | undefined) : undefined;
+}
 /** The picture of one of our own videos. */
 export function thumbOf(url: string): string | undefined {
-	const id = isOwnMedia(url) && /\/([0-9a-f-]{24,36})\.\w+$/.exec(url)?.[1];
-	const r = id ? (q.get.get(id) as unknown as Row | undefined) : undefined;
+	const r = rowOf(url);
 	return r && toUpload(r).thumb;
+}
+/** One of our own videos behind a copied link, with the name it was uploaded with. */
+export function byLink(url: string): Media | undefined {
+	const r = rowOf(url);
+	if (!r || !r.done || r.ext === "vtt") return undefined;
+	const u = toUpload(r);
+	return { kind: u.url.endsWith(".m3u8") ? "hls" : "file", ref: u.url, title: u.name, thumb: u.thumb };
 }
 
 /** Takes a picture out of a video that has arrived. */
@@ -189,6 +201,16 @@ export const resumeConversions = (): void => void convertWaiting().catch(console
 /** Accounts keep their videos, guests only for some hours. */
 const keepUntil = (uid: string) => (uid.startsWith("u") ? null : Date.now() + config.guestUploadHours * HOUR);
 
+/** Gives the videos of a guest to an account and keeps them, as far as they fit. The rest still expires. */
+export function claimUploads(from: string, to: string): void {
+	let used = (q.used.get(to) as { n: number }).n;
+	for (const r of q.guest.all(from) as unknown as Row[]) {
+		if (used + r.size > config.quota) continue;
+		used += r.size;
+		q.claim.run(to, r.done === 1 && r.ext !== "vtt" ? null : r.expires, r.id);
+	}
+}
+
 /** Appends one chunk. The client may ask for the offset and continue after a dropped connection. */
 export async function append(
 	s: Session,
@@ -253,10 +275,26 @@ async function looksLikeMedia(file: string): Promise<boolean> {
 	}
 }
 
+/** The words and times of an .ass or .ssa file. Its fonts, colors and positions are left out. */
+function assToVtt(t: string): string {
+	const events = t.slice(t.search(/^\[Events\]/im));
+	const format = (/^Format:(.*)$/im.exec(events)?.[1] ?? "").split(",").map(s => s.trim().toLowerCase());
+	const [from, to, words] = ["start", "end", "text"].map(n => format.indexOf(n));
+	const time = (s = "") => (/^\d:\d\d:\d\d\.\d\d$/.test(s.trim()) ? `0${s.trim()}0` : null);
+	const cues = [...events.matchAll(/^Dialogue:(.*)$/gim)].flatMap(([, line]) => {
+		const f = line.split(",");
+		const [a, b] = [time(f[from]), time(f[to])];
+		const text = f.slice(words).join(",").replace(/\{[^{}]*\}/g, "").replace(/\\h/g, " ").replace(/\\n/gi, "\n").replace(/\n{2,}/g, "\n").trim();
+		return a && b && text ? [`${a} --> ${b}\n${text.replace(/&/g, "&amp;").replace(/</g, "&lt;")}`] : [];
+	});
+	return `WEBVTT\n\n${cues.sort().join("\n\n")}`;
+}
+
 export function toVtt(text: string): string {
-	const t = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim();
+	let t = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim();
+	if (/^\[Script Info\]/i.test(t)) t = assToVtt(t);
 	const body = t.startsWith("WEBVTT") ? t : `WEBVTT\n\n${t.replace(/(\d\d:\d\d:\d\d),(\d{3})/g, "$1.$2")}`;
-	if (!/\d\d:\d\d[.,]\d{3} --> /.test(body)) throw new HttpError(400, "That is not a .srt or .vtt subtitle file.");
+	if (!/\d\d:\d\d[.,]\d{3} --> /.test(body)) throw new HttpError(400, "That is not a .srt, .vtt, .ass or .ssa subtitle file.");
 	return `${body}\n`;
 }
 

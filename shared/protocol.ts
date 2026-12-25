@@ -31,6 +31,8 @@ export interface Media {
 	duration?: number;
 	/** WebVTT subtitles URL. */
 	subs?: string;
+	/** Seconds at which it starts instead of the beginning. */
+	start?: number;
 }
 
 export interface QueueItem extends Media {
@@ -39,7 +41,12 @@ export interface QueueItem extends Media {
 	votes: string[];
 }
 
-export type QueueMode = "queue" | "vote" | "loop" | "repeat";
+/** `dj`: the video repeats until somebody picks another one, and nothing leaves the queue. */
+export type QueueMode = "queue" | "vote" | "loop" | "repeat" | "dj";
+/** Parts of YouTube videos that SponsorBlock knows, with the first three skipped by default. */
+export const SKIP_KINDS = ["sponsor", "selfpromo", "interaction", "intro", "outro", "preview", "music_offtopic"] as const;
+export type SkipKind = (typeof SKIP_KINDS)[number];
+export const DEFAULT_SKIP: SkipKind[] = ["sponsor", "selfpromo", "interaction"];
 /** `private`: only people who were let in, or who have an invite that nobody used yet. */
 export type Visibility = "public" | "unlisted" | "private";
 
@@ -61,6 +68,10 @@ export interface RoomState {
 	permanent: boolean;
 	mode: QueueMode;
 	autoSkip: boolean;
+	/** What is skipped. Missing: the default. */
+	skipKinds?: SkipKind[];
+	/** What the room is about, in the words of its owner. */
+	about?: string;
 	perms: Perms;
 	current: QueueItem | null;
 	play: Playback;
@@ -115,6 +126,8 @@ export interface SettingsPatch {
 	visibility?: Visibility;
 	mode?: QueueMode;
 	autoSkip?: boolean;
+	skipKinds?: SkipKind[];
+	about?: string;
 	perms?: Partial<Perms>;
 	/** Empty string removes the password. */
 	password?: string;
@@ -140,6 +153,8 @@ export type ClientMsg =
 	| { t: "ended"; id: string }
 	| { t: "duration"; id: string; seconds: number }
 	| { t: "subs"; url: string }
+	/** Changes an entry of the queue. An empty `subs` removes the subtitles. */
+	| { t: "edit"; id: string; start?: number; subs?: string }
 	/** `reply` is the id of an earlier message. */
 	| { t: "chat"; text: string; reply?: string }
 	| { t: "typing" }

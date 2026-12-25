@@ -1,3 +1,4 @@
+import { ding } from "./prefs.ts";
 import { computed, signal } from "@preact/signals";
 import {
 	type Action, type CallState, type ChatLine, type ClientMsg, type Door, type ErrorCode, type Member, type RoomState,
@@ -158,6 +159,7 @@ function receive(m: ServerMsg): void {
 		case "chat":
 			chat.value = [...chat.value.slice(-199), m.line];
 			if (m.line.uid) stopsTyping(m.line.uid);
+			if (m.line.uid && m.line.uid !== uid.value) ding();
 			break;
 		case "typing":
 			stopsTyping(m.uid);
@@ -175,6 +177,7 @@ function receive(m: ServerMsg): void {
 			waiting.value = true;
 			break;
 		case "door":
+			if (m.waiting.length > (door.value?.waiting.length ?? 0)) ding("knock");
 			door.value = m;
 			break;
 		case "invite":

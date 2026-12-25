@@ -71,6 +71,9 @@ const q = {
 	countSaved: db.prepare("SELECT count(*) AS n FROM saved_rooms WHERE uid = ?"),
 	save: db.prepare("INSERT OR IGNORE INTO saved_rooms (uid, room, at) VALUES (?, ?, ?)"),
 	unsave: db.prepare("DELETE FROM saved_rooms WHERE uid = ? AND room = ?"),
+	// Every mention of a person inside the data is a quoted string.
+	about: db.prepare("SELECT id FROM rooms WHERE instr(data, ?) > 0"),
+	moveSaved: db.prepare("UPDATE OR IGNORE saved_rooms SET uid = ? WHERE uid = ?"),
 	stale: db.prepare("DELETE FROM rooms WHERE permanent = 0 AND updated < ?"),
 };
 
@@ -194,6 +197,20 @@ export function saveRoom(id: string, s: Session): void {
 	q.save.run(s.uid, id, Date.now());
 }
 export const unsaveRoom = (id: string, uid: string) => void q.unsave.run(uid, id);
+
+/** Hands the rooms of a guest, and the places on lists of others, to the account they signed in to. */
+export function claimRooms(from: string, to: string): void {
+	const ids = new Set((q.about.all(JSON.stringify(from)) as { id: string }[]).map(r => r.id));
+	for (const l of rooms.values()) if (l.room.s.owner === from || l.room.present.has(from) || Object.hasOwn(l.room.s.allowed ?? {}, from)) ids.add(l.room.s.id);
+	for (const id of ids) {
+		const l = find(id);
+		if (!l) continue;
+		l.room.reassign(from, to);
+		save(l);
+		sendMembers(l);
+	}
+	q.moveSaved.run(to, from);
+}
 
 export const stats = () => ({
 	rooms: rooms.size,
@@ -436,6 +453,11 @@ function leave(c: Conn): void {
 	if (!l.conns.size) l.emptySince = Date.now();
 }
 
+/** Only subtitle files that were uploaded here. */
+function mySubs(url: unknown): void {
+	if (typeof url !== "string" || (url && !(isOwnMedia(url) && url.endsWith(".vtt")))) throw new HttpError(400, "Upload the subtitle file first.");
+}
+
 const flags = (s: any): CallState => ({ mic: s?.mic === true, cam: s?.cam === true, screen: s?.screen === true });
 
 async function handle(c: Conn, m: ClientMsg): Promise<void> {
@@ -524,9 +546,13 @@ async function handle(c: Conn, m: ClientMsg): Promise<void> {
 			break;
 		case "subs":
 			need("add");
-			if (typeof m.url !== "string" || (m.url && !(isOwnMedia(m.url) && m.url.endsWith(".vtt"))))
-				throw new HttpError(400, "Upload the subtitle file first.");
+			mySubs(m.url);
 			room.setSubs(m.url);
+			break;
+		case "edit":
+			need("add");
+			if (m.subs !== undefined) mySubs(m.subs);
+			room.edit(String(m.id), { start: m.start === undefined ? undefined : Number(m.start), subs: m.subs });
 			break;
 		case "chat": {
 			need("chat");

@@ -103,6 +103,17 @@ export async function buildApp(): Promise<FastifyInstance> {
 	);
 
 	// ---- accounts ----
+	/** What somebody made as a guest goes with them into the account. The guest token in the request proves who they were. */
+	const claim = (req: FastifyRequest, token: string): string => {
+		const was = auth.findSession(bearer(req));
+		const now = auth.findSession(token);
+		if (was && now && !was.user_id) {
+			hub.claimRooms(was.uid, now.uid);
+			uploads.claimUploads(was.uid, now.uid);
+			auth.logout(was);
+		}
+		return token;
+	};
 	app.get(
 		"/api/info",
 		async (): Promise<ServerInfo> => ({
@@ -129,13 +140,13 @@ export async function buildApp(): Promise<FastifyInstance> {
 	});
 	app.post("/api/auth/register", async req => {
 		limit(`auth:${req.ip}`, 10, 5);
-		return { token: await auth.register(body(req)) };
+		return { token: claim(req, await auth.register(body(req))) };
 	});
 	app.post("/api/auth/login", async req => {
 		limit(`auth:${req.ip}`, 10, 5);
 		// Also per account, so that many addresses cannot guess one password.
 		limit(`login:${String(body(req).login).toLowerCase().slice(0, 200)}`, 20, 5);
-		return { token: await auth.login(body(req)) };
+		return { token: claim(req, await auth.login(body(req))) };
 	});
 	app.post("/api/auth/logout", async req => {
 		auth.logout(who(req));
@@ -203,7 +214,11 @@ export async function buildApp(): Promise<FastifyInstance> {
 		const s = who(req);
 		limit(`resolve:${s.uid}`, 20, 30);
 		limit(`resolve:${req.ip}`, 60, 60);
-		return media.resolve(String((req.query as any).url ?? "").slice(0, 2000));
+		const url = String((req.query as any).url ?? "").slice(0, 2000);
+		const own = uploads.byLink(url.trim());
+		if (own) return [own];
+		const found = await media.resolve(url);
+		return found.length === 1 && found[0].kind === "youtube" ? [{ ...found[0], start: media.startTime(url) }] : found;
 	});
 	app.get("/api/search", async req => {
 		const s = who(req);
@@ -214,7 +229,8 @@ export async function buildApp(): Promise<FastifyInstance> {
 	app.get("/api/segments/:id", async (req, reply) => {
 		limit(`segments:${req.ip}`, 30, 30);
 		reply.header("cache-control", "public, max-age=3600");
-		return media.segments((req.params as { id: string }).id).catch(() => []);
+		const kinds = (req.query as any).kinds;
+		return media.segments((req.params as { id: string }).id, typeof kinds === "string" ? kinds : undefined).catch(() => []);
 	});
 
 	// ---- calls ----

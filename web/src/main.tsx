@@ -5,6 +5,7 @@ import { useEffect, useState } from "preact/hooks";
 import { api, ensureSession, me } from "./api.ts";
 import { AccountPage, AboutPage, HomePage, ResetPage } from "./pages.tsx";
 import { RoomPage } from "./room.tsx";
+import { UploadBox } from "./uploads.tsx";
 import { Link, route, Toasts } from "./ui.tsx";
 
 function App() {
@@ -51,6 +52,7 @@ function App() {
 					<Link to="/about">About and licenses</Link>
 				</footer>
 			)}
+			<UploadBox />
 			<Toasts />
 		</>
 	);

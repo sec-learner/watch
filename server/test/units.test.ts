@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "watch-unit-"));
-const { archiveFile, cleanMedia, isoDuration, parseLink } = await import("../src/media.ts");
+const { archiveFile, cleanMedia, isoDuration, parseLink, startTime } = await import("../src/media.ts");
 const { fileName, isPublicIp, safeFetch } = await import("../src/fetch.ts");
 const { Room, blankRoom } = await import("../src/room.ts");
 const { allow } = await import("../src/limits.ts");
@@ -57,7 +57,7 @@ test("queue entries from clients are checked", () => {
 	assert.equal(cleanMedia({ kind: "youtube", ref: "../../x", title: "x" }), null);
 	assert.equal(cleanMedia({ kind: "evil", ref: "https://a.b" }), null);
 	const m = cleanMedia({ kind: "file", ref: "https://a.b/x.mp4", title: " a\u202eb\n", thumb: "javascript:1", duration: -4, extra: 1 });
-	assert.deepEqual(m, { kind: "file", ref: "https://a.b/x.mp4", title: "a b", thumb: undefined, duration: undefined });
+	assert.deepEqual(m, { kind: "file", ref: "https://a.b/x.mp4", title: "a b", thumb: undefined, duration: undefined, start: undefined });
 });
 
 test("private addresses are refused", async () => {
@@ -244,4 +244,19 @@ test("the newest app is read from a release", async () => {
 	assert.equal(readRelease({ tag_name: "v1.2.0", assets: [] }), undefined);
 	assert.equal(readRelease({ tag_name: "beta", assets: [asset] }), undefined);
 	assert.equal(readRelease({ tag_name: "v1.2.0", assets: [{ ...asset, browser_download_url: "javascript:1.apk" }] }), undefined);
+});
+
+test("times in links and .ass subtitles are read", () => {
+	assert.equal(startTime("https://youtu.be/dQw4w9WgXcQ?t=90"), 90);
+	assert.equal(startTime("https://youtu.be/dQw4w9WgXcQ?si=x&t=1m30s"), 90);
+	assert.equal(startTime("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1h2s"), 3602);
+	assert.equal(startTime("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), undefined);
+	const ass = "[Script Info]\r\nTitle: x\r\n\r\n[Events]\r\nFormat: Layer, Start, End, Style, Text\r\n" +
+		"Dialogue: 0,0:00:03.00,0:00:04.50,Default,Second\r\nDialogue: 0,0:00:01.00,0:00:02.00,Default,{\\an8\\b1}Hi, <you>\\NAll\r\n";
+	assert.equal(toVtt(ass), "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi, &lt;you>\nAll\n\n00:00:03.000 --> 00:00:04.500\nSecond\n");
+	// A hostile file must not keep the server busy.
+	const began = Date.now();
+	assert.throws(() => toVtt(`[Script Info]\n[Events]\nFormat: Start, End, Text\nDialogue: 0:00:01.00,0:00:02.00,${"{".repeat(900_000)}\nDialogue: x`.replace("0:00:02.00", "bad")));
+	toVtt(`[Script Info]\n[Events]\nFormat: Start, End, Text\nDialogue: 0:00:01.00,0:00:02.00,${"{".repeat(900_000)}`);
+	assert.ok(Date.now() - began < 1500);
 });

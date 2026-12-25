@@ -1,19 +1,27 @@
-import { useSignal, useSignalEffect } from "@preact/signals";
+import { signal, useSignal, useSignalEffect } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
-	type Action, type ChatLine, type Media, type QueueMode, type Role, type SettingsPatch, positionAt, REACTIONS, ROLE_NAMES,
+	type Action, type ChatLine, type Media, type QueueItem, type QueueMode, type Role, type SettingsPatch, type SkipKind,
+	DEFAULT_SKIP, positionAt, REACTIONS, ROLE_NAMES,
 } from "../../shared/protocol.ts";
-import { api, info, me, uploadFile } from "./api.ts";
+import { api, info, me } from "./api.ts";
 import { CallBar, CallTiles, filling, MiniTiles } from "./callview.tsx";
 import { duck, hangUp, talking } from "./call.ts";
 import { createPlayer, type Player } from "./players.ts";
+import { boost, captions, chatOver, theater } from "./prefs.ts";
+import { MySettings } from "./prefs-panel.tsx";
 import * as st from "./store.ts";
+import { copy, job, pickFile, pickUpload, running } from "./uploads.tsx";
 import { clock, Field, Form, go, Icon, IconButton, oops, toast, WhoCanJoin } from "./ui.tsx";
 
 const { room, members, chat, send, can } = st;
 
+const embedded = (m?: Media | null) => m?.kind === "youtube" || m?.kind === "vimeo";
+const openTab = signal<"queue" | "chat" | "people" | "room">("queue");
+
 export function RoomPage(p: { id: string }) {
-	const [tab, setTab] = useState<"queue" | "chat" | "people" | "room">("queue");
+	const tab = openTab.value;
+	const setTab = (t: typeof tab) => (openTab.value = t);
 	const read = useSignal(0);
 	const invite = useRef<string | undefined>(undefined);
 	useEffect(() => {
@@ -86,11 +94,11 @@ export function RoomPage(p: { id: string }) {
 		["queue", `Queue${r.queue.length ? ` ${r.queue.length}` : ""}`],
 		["chat", "Chat"],
 		["people", `People ${members.value.length}`],
-		["room", "Room"],
+		["room", "Settings"],
 	] as const;
 
 	return (
-		<div class="room">
+		<div class={theater.value ? "room theater" : "room"}>
 			<div class="stagecol">
 				<div class="row roomhead">
 					<h1 class="clip grow">
@@ -102,6 +110,7 @@ export function RoomPage(p: { id: string }) {
 						<Icon name="link" /> Invite
 					</button>
 				</div>
+				{r.about && <p class="dim two about">{r.about}</p>}
 				<Knocks />
 				<Stage />
 				<div class="row wrap under">
@@ -254,8 +263,11 @@ function Stage() {
 	const sounds = useSignal<{ names: string[]; now: number; choose: (i: number) => void } | null>(null);
 	/** 1, or less while someone talks. */
 	const share = useRef(1);
+	const skips = useRef<[number, number][]>([]);
 	const r = room.value!;
 	const cur = r.current;
+	const title = r.title;
+	const withCaptions = cur?.kind === "youtube" && captions.value;
 
 	const setVolume = (v: number) => {
 		if (v > 0) lastVolume.current = v;
@@ -292,13 +304,11 @@ function Stage() {
 		if (!cur) return;
 		let gone = false;
 		let p: Player | null = null;
-		let skips: [number, number][] = [];
 		let lastSeek = 0;
 		let pause = 0;
 		let playAt = 0;
 		let lastSkip = 0;
 		let speed = 1;
-		if (cur.kind === "youtube") api.segments(cur.ref).then(s => (skips = s), () => {});
 
 		const tick = () => {
 			const s = room.value;
@@ -339,11 +349,11 @@ function Stage() {
 			}
 
 			if (s.autoSkip && s.play.playing && st.isLeader() && now - lastSkip > 3000) {
-				const hit = skips.find(([a, b]) => want >= a && want < b - 1);
+				const hit = skips.current.find(([a, b]) => want >= a && want < b - 1);
 				if (hit) {
 					lastSkip = now;
 					send({ t: "seek", pos: hit[1] });
-					toast("Sponsor skipped.");
+					toast("Part skipped.");
 				}
 			}
 		};
@@ -362,11 +372,12 @@ function Stage() {
 				const i = names.indexOf(localStorage.getItem("watch.sound") ?? "");
 				if (i >= 0 && i !== now) listenTo(i);
 			},
-		}).then(
+		}, withCaptions).then(
 			made => {
 				if (gone) return made.destroy();
 				p = player.current = made;
 				made.volume(volume.value * share.current);
+				made.boost?.(boost.value);
 				made.subtitles?.(room.value?.current?.subs);
 				tick();
 			},
@@ -380,7 +391,34 @@ function Stage() {
 			player.current = null;
 			frame.current?.replaceChildren();
 		};
-	}, [cur?.id]);
+	}, [cur?.id, withCaptions]);
+	useSignalEffect(() => {
+		// Read first: without a player yet the line below would never look at it, and never run again.
+		const x = boost.value;
+		player.current?.boost?.(x);
+	});
+
+	const kinds = String(r.skipKinds ?? DEFAULT_SKIP);
+	useEffect(() => {
+		let gone = false;
+		skips.current = [];
+		if (cur?.kind === "youtube" && r.autoSkip && kinds) api.segments(cur.ref, kinds.split(",")).then(s => !gone && (skips.current = s), () => {});
+		return () => void (gone = true);
+	}, [cur?.id, r.autoSkip, kinds]);
+
+	// The buttons of the small window, of headphones and of the keyboard.
+	useEffect(() => {
+		const s = navigator.mediaSession;
+		if (!s || !cur) return;
+		s.metadata = new MediaMetadata({ title: cur.title, artist: title, artwork: cur.thumb ? [{ src: cur.thumb }] : [] });
+		s.setActionHandler("play", () => can("playback") && send({ t: "play" }));
+		s.setActionHandler("pause", () => can("playback") && send({ t: "pause" }));
+		s.setActionHandler("nexttrack", () => can("skip") && send({ t: "skip" }));
+		return () => {
+			s.metadata = null;
+			for (const a of ["play", "pause", "nexttrack"] as const) s.setActionHandler(a, null);
+		};
+	}, [cur?.id, title]);
 
 	useEffect(() => player.current?.subtitles?.(cur?.subs), [cur?.subs]);
 
@@ -391,6 +429,17 @@ function Stage() {
 	const cover = useSignal(false);
 	const full = cover.value || (!!box.current && filling.value === box.current);
 	const chatting = useSignal(false);
+	useEffect(() => {
+		if (!full) chatting.value = false;
+	}, [full]);
+	/** YouTube and Vimeo want nothing on top of their small player, so there the last message appears next to the title. */
+	const layer = full || !embedded(cur);
+	const writeMessage = () => {
+		if (layer) chatting.value = true;
+		else openTab.value = "chat";
+		// The field appears with the next update.
+		setTimeout(() => (layer ? box.current : document.querySelector(".side"))?.querySelector<HTMLInputElement>("input[name=text]")?.focus(), 60);
+	};
 	const fullscreen = () => {
 		if (document.fullscreenElement) document.exitFullscreen();
 		else if (!box.current?.requestFullscreen) cover.value = !cover.value;
@@ -408,6 +457,9 @@ function Stage() {
 			const act: Record<string, () => void> = {
 				" ": toggle, k: toggle, f: fullscreen,
 				ArrowLeft: () => jump(-5), ArrowRight: () => jump(5), j: () => jump(-10), l: () => jump(10),
+				Home: () => mayPlay && send({ t: "seek", pos: 0 }),
+				End: () => mayPlay && Number.isFinite(dur.value) && dur.value > 5 && send({ t: "seek", pos: dur.value - 3 }),
+				t: writeMessage,
 				m: () => setVolume(volume.value ? 0 : lastVolume.current),
 				ArrowUp: () => setVolume(Math.min(1, volume.value + 0.05)),
 				ArrowDown: () => setVolume(Math.max(0, volume.value - 0.05)),
@@ -456,10 +508,10 @@ function Stage() {
 						</button>
 					</div>
 				)}
-				{full && (
+				{layer && (
 					<div class={`over${chatting.value ? " chatting" : ""}`}>
-						<MiniTiles />
-						<OverChat open={chatting.value} />
+						{full && <MiniTiles />}
+						<OverChat open={chatting.value} onClose={() => (chatting.value = false)} />
 					</div>
 				)}
 			</div>
@@ -501,6 +553,7 @@ function Stage() {
 						</button>
 					)}
 					<span class="time">{live ? "Live" : `${clock(shown)} / ${clock(dur.value)}`}</span>
+					{layer || !chatOver.value ? null : <LastMessage />}
 					<span class="grow clip dim now">{waiting.length ? `Waiting for ${waiting.map(m => m.name).join(", ")}` : cur?.title}</span>
 					{sounds.value && (
 						<select
@@ -561,7 +614,17 @@ function Stage() {
 							}
 						/>
 					)}
-					{full && <IconButton icon="chat" label="Chat" on={chatting.value} onClick={() => (chatting.value = !chatting.value)} />}
+					<IconButton
+						icon="chat"
+						label="Chat"
+						on={layer && chatting.value}
+						onClick={() => (layer && chatting.value ? (chatting.value = false) : writeMessage())}
+					/>
+					{!full && (
+						<span class="wide-only">
+							<IconButton icon="theater" label="Theater view" on={theater.value} onClick={() => (theater.value = !theater.value)} />
+						</span>
+					)}
 					<IconButton icon="full" label="Full screen" onClick={fullscreen} />
 				</div>
 			</div>
@@ -576,11 +639,8 @@ function Queue() {
 	const [text, setText] = useState("");
 	const [found, setFound] = useState<Media[] | null>(null);
 	const [busy, setBusy] = useState(false);
-	const [progress, setProgress] = useState<number | null>(null);
-	const [converting, setConverting] = useState(false);
-	const cancel = useRef<AbortController | null>(null);
+	const [more, setMore] = useState("");
 	const mayAdd = can("add");
-	useEffect(() => () => cancel.current?.abort(), []);
 
 	const add = (items: Media[], next = false) => send({ t: "add", items, next });
 	const submit = async (e: Event) => {
@@ -602,34 +662,18 @@ function Queue() {
 		}
 		setBusy(false);
 	};
-	const upload = async (file: File) => {
-		cancel.current = new AbortController();
-		setProgress(0);
-		try {
-			const u = await uploadFile(file, (p, c) => { setProgress(p); setConverting(c); }, cancel.current.signal);
-			add([{ kind: "file", ref: u.url, title: u.name, thumb: u.thumb }]);
-		} catch (e) {
-			oops(e);
-		}
-		setProgress(null);
-		setConverting(false);
-	};
-	const subtitles = async (file: File) => {
-		try {
-			if (file.size > 900_000) throw new Error("That subtitle file is too large.");
-			send({ t: "subs", url: (await api.subtitles(await file.text())).url });
-		} catch (e) {
-			oops(e);
-		}
-	};
-	const pick = (accept: string, then: (f: File) => void) => {
-		const i = document.createElement("input");
-		i.type = "file";
-		i.accept = accept;
-		i.onchange = () => i.files?.[0] && then(i.files[0]);
-		i.click();
-	};
-	const native = r.current && !["youtube", "vimeo"].includes(r.current.kind);
+	/** For the current video, or for one in the queue. */
+	const subtitles = (id?: string) =>
+		pickFile(".srt,.vtt,.ass,.ssa", async file => {
+			try {
+				if (file.size > 900_000) throw new Error("That subtitle file is too large.");
+				const { url } = await api.subtitles(await file.text());
+				send(id ? { t: "edit", id, subs: url } : { t: "subs", url });
+			} catch (e) {
+				oops(e);
+			}
+		});
+	const native = r.current && !embedded(r.current);
 
 	return (
 		<div class="tab">
@@ -648,15 +692,9 @@ function Queue() {
 						</button>
 					</form>
 					<div class="row wrap">
-						{progress === null ? (
-							<button class="row" onClick={() => pick("video/*,audio/*,.mkv,.avi,.divx,.wmv,.asf,.flv,.3gp,.mpg,.mpeg,.vob,.ts,.mts,.m2ts,.ogv", upload)}>
-								<Icon name="upload" /> Upload
-							</button>
-						) : (
-							<button class="row" onClick={() => cancel.current?.abort()}>
-								<progress value={progress} /> {converting && "Converting "}{Math.floor(progress * 100)}% · Cancel
-							</button>
-						)}
+						<button class="row" disabled={running()} onClick={pickUpload}>
+							<Icon name="upload" /> {running() ? `${job.value!.converting ? "Converting" : "Uploading"} ${Math.floor(job.value!.done * 100)}%` : "Upload"}
+						</button>
 						{me.value?.account && (
 							<button
 								onClick={() =>
@@ -670,7 +708,7 @@ function Queue() {
 							</button>
 						)}
 						{native && (
-							<button class="row" onClick={() => (r.current?.subs ? send({ t: "subs", url: "" }) : pick(".srt,.vtt", subtitles))}>
+							<button class="row" onClick={() => (r.current?.subs ? send({ t: "subs", url: "" }) : subtitles())}>
 								<Icon name="cc" /> {r.current?.subs ? "Remove subtitles" : "Subtitles"}
 							</button>
 						)}
@@ -708,7 +746,7 @@ function Queue() {
 			{r.queue.length > 0 && (
 				<div class="row">
 					<small class="grow">
-						{{ queue: "In order", vote: "Most votes plays next", loop: "Loops forever", repeat: "Repeating the current video" }[r.mode]}
+						{{ queue: "In order", vote: "Most votes plays next", loop: "Loops forever", repeat: "Repeating the current video", dj: "DJ: repeats until you pick another one" }[r.mode]}
 					</small>
 					<IconButton icon="shuffle" label="Shuffle" disabled={!can("order")} onClick={() => send({ t: "shuffle" })} />
 					<button class="quiet" disabled={!can("remove")} onClick={() => confirm("Remove everything from the queue?") && send({ t: "clear" })}>
@@ -718,13 +756,18 @@ function Queue() {
 			)}
 			<ul class="list">
 				{(r.mode === "vote" ? r.queue.toSorted((a, b) => b.votes.length - a.votes.length) : r.queue).map((q, i) => (
-					<li key={q.id} class="item">
+					<li key={q.id}>
+						<div class="item">
 						<button class="plain" title="Play now" aria-label={`Play ${q.title} now`} disabled={!can("skip")} onClick={() => send({ t: "playNow", id: q.id })}>
 							<Thumb m={q} />
 						</button>
 						<span class="grow">
 							<span class="two">{q.title}</span>
-							<small>Added by {q.by}</small>
+							<small>
+								Added by {q.by}
+								{q.start ? ` · starts at ${clock(q.start)}` : ""}
+								{q.subs ? " · subtitles" : ""}
+							</small>
 						</span>
 						{r.mode === "vote" ? (
 							<button class={q.votes.includes(st.uid.value) ? "on row" : "row"} aria-label="Vote" onClick={() => send({ t: "vote", id: q.id })}>
@@ -732,17 +775,51 @@ function Queue() {
 							</button>
 						) : (
 							can("order") && i > 0 && (
-								<>
-									<IconButton icon="top" label="Move to top" onClick={() => send({ t: "move", id: q.id, to: 0 })} />
-									<IconButton icon="up" label="Move up" onClick={() => send({ t: "move", id: q.id, to: i - 1 })} />
-								</>
+								<IconButton icon="top" label="Play next" onClick={() => send({ t: "move", id: q.id, to: 0 })} />
 							)
 						)}
+						<IconButton icon="more" label={`More for ${q.title}`} on={more === q.id} onClick={() => setMore(more === q.id ? "" : q.id)} />
 						{can("remove") && <IconButton icon="close" label="Remove" onClick={() => send({ t: "remove", id: q.id })} />}
+						</div>
+						{more === q.id && <More q={q} i={i} last={r.queue.length - 1} subtitles={() => subtitles(q.id)} />}
 					</li>
 				))}
 			</ul>
 			{!r.queue.length && !found && <p class="dim">The queue is empty. YouTube, Google Drive, Dropbox, Archive.org and direct video links work.</p>}
+		</div>
+	);
+}
+
+/** Everything else that can be done with one entry of the queue. */
+function More({ q, i, last, subtitles }: { q: QueueItem; i: number; last: number; subtitles: () => void }) {
+	const to = (n: number) => send({ t: "move", id: q.id, to: n });
+	const link = q.kind === "youtube" ? `https://youtu.be/${q.ref}` : q.kind === "vimeo" ? `https://vimeo.com/${q.ref}` : q.ref;
+	return (
+		<div class="row wrap more">
+			{can("skip") && <button onClick={() => send({ t: "playNow", id: q.id })}>Play now</button>}
+			{can("order") && room.value!.mode !== "vote" && (
+				<>
+					{i > 0 && <button onClick={() => to(i - 1)}>Move up</button>}
+					{i < last && <button onClick={() => to(i + 1)}>Move down</button>}
+					{i < last && <button onClick={() => to(last)}>Play last</button>}
+				</>
+			)}
+			{can("add") && (
+				<button
+					onClick={() => {
+						const t = prompt("Start at which time? For example 1:30. Leave empty for the beginning.", q.start ? clock(q.start) : "");
+						if (t === null) return;
+						if (!/^\s*(\d{1,5}(:[0-5]?\d){0,2})?\s*$/.test(t)) return toast("Write a time such as 1:30.", true);
+						send({ t: "edit", id: q.id, start: t.trim().split(":").reduce((a, x) => a * 60 + Number(x), 0) });
+					}}
+				>
+					Start at…
+				</button>
+			)}
+			{can("add") && !embedded(q) && (
+				<button onClick={() => (q.subs ? send({ t: "edit", id: q.id, subs: "" }) : subtitles())}>{q.subs ? "Remove subtitles" : "Add subtitles"}</button>
+			)}
+			<button onClick={() => copy(link)}>Copy link</button>
 		</div>
 	);
 }
@@ -757,16 +834,10 @@ const Thumb = ({ m }: { m: Media }) => (
 // ---- chat ----
 
 /** Chat over the full screen: new messages float for a moment, and the whole chat opens on request. */
-function OverChat(p: { open?: boolean; button?: boolean }) {
+function OverChat(p: { open?: boolean; button?: boolean; onClose?: () => void }) {
 	const own = useSignal(false);
 	const open = p.open || own.value;
-	const now = useSignal(st.serverNow());
-	const fresh = chat.value.filter(c => c.uid && now.value - c.at < SHOWN).slice(-4);
-	useEffect(() => {
-		now.value = st.serverNow();
-		const t = setInterval(() => (now.value = st.serverNow()), 1000);
-		return () => clearInterval(t);
-	}, [chat.value]);
+	const fresh = useFresh();
 	return (
 		<>
 			{p.button && (
@@ -776,7 +847,7 @@ function OverChat(p: { open?: boolean; button?: boolean }) {
 			)}
 			{open ? (
 				<div class="overchat" onDblClick={e => e.stopPropagation()}>
-					<Chat />
+					<Chat onEscape={p.onClose} />
 				</div>
 			) : (
 				<div class="fresh" aria-hidden="true">
@@ -793,7 +864,34 @@ function OverChat(p: { open?: boolean; button?: boolean }) {
 /** How long a new message floats, in milliseconds. */
 const SHOWN = 8000;
 
-function Chat() {
+/** The messages of the last seconds. */
+function useFresh(): ChatLine[] {
+	const now = useSignal(st.serverNow());
+	useEffect(() => {
+		now.value = st.serverNow();
+		const t = setInterval(() => (now.value = st.serverNow()), 1000);
+		return () => clearInterval(t);
+	}, [chat.value]);
+	return chatOver.value ? chat.value.filter(c => c.uid && now.value - c.at < SHOWN).slice(-4) : [];
+}
+
+function LastMessage() {
+	const c = useFresh().at(-1);
+	if (!c) return null;
+	return (
+		<span key={c.id} class="clip lastmsg" aria-hidden="true">
+			<b>{c.name}</b> {c.text}
+		</span>
+	);
+}
+
+/** A link in the chat can go straight into the queue. */
+const addLink = (url: string) =>
+	api.resolve(url).then(items => {
+		send({ t: "add", items });
+	}, oops);
+
+function Chat({ onEscape }: { onEscape?: () => void }) {
 	const end = useRef<HTMLDivElement>(null);
 	const list = useRef<HTMLDivElement>(null);
 	const stick = useRef(true);
@@ -824,7 +922,8 @@ function Chat() {
 										<b>{c.reply.name}</b> {c.reply.text}
 									</small>
 								)}
-								<b>{c.name}</b> <Rich text={c.text} />
+								<b>{c.name}</b> <Rich text={c.text} />{" "}
+								<time title={new Date(c.at).toLocaleString()}>{new Date(c.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
 							</div>
 							{can("chat") && (
 								<IconButton
@@ -883,7 +982,11 @@ function Chat() {
 							told.current = Date.now();
 							send({ t: "typing" });
 						}}
-						onKeyDown={e => e.key === "Escape" && setAnswer(null)}
+						onKeyDown={e => {
+							if (e.key !== "Escape") return;
+							setAnswer(null);
+							onEscape?.();
+						}}
 					/>
 					<button class="ib on" aria-label="Send">
 						<Icon name="send" />
@@ -904,9 +1007,16 @@ function Rich({ text }: { text: string }) {
 				if (i % 2 === 0) return s;
 				if (s.startsWith("http"))
 					return (
-						<a key={i} href={s} target="_blank" rel="noreferrer noopener">
-							{s}
-						</a>
+						<span key={i}>
+							<a href={s} target="_blank" rel="noreferrer noopener">
+								{s}
+							</a>
+							{can("add") && (
+								<button class="plain link addlink" onClick={() => addLink(s)}>
+									Add to queue
+								</button>
+							)}
+						</span>
 					);
 				const sec = s.split(":").reduce((a, x) => a * 60 + Number(x), 0);
 				return (
@@ -931,6 +1041,16 @@ function People() {
 					<span class="grow clip">
 						{m.name} {m.cid === st.cid.value && <small>(you)</small>}
 					</span>
+					{m.cid === st.cid.value && (
+						<IconButton
+							icon="edit"
+							label="Change your name"
+							onClick={() => {
+								const n = prompt("Your name", m.name)?.trim();
+								if (n && n !== m.name) api.rename(n).catch(oops);
+							}}
+						/>
+					)}
 					{m.call && <Icon name="phone" />}
 					{can("settings") && m.role < mine ? (
 						<select aria-label={`Role of ${m.name}`} value={m.role} onChange={e => send({ t: "role", uid: m.uid, role: Number(e.currentTarget.value) as Role })}>
@@ -957,6 +1077,16 @@ const MODES: [QueueMode, string][] = [
 	["vote", "Vote for next"],
 	["loop", "Loop the queue"],
 	["repeat", "Repeat one"],
+	["dj", "DJ: repeat until someone changes it"],
+];
+const SKIPS: [SkipKind, string][] = [
+	["sponsor", "Paid sponsors"],
+	["selfpromo", "Self-promotion"],
+	["interaction", "“Like and subscribe”"],
+	["intro", "Intros"],
+	["outro", "Outros and credits"],
+	["preview", "Previews and recaps"],
+	["music_offtopic", "Talking in music videos"],
 ];
 const ACTIONS: [Action, string][] = [
 	["playback", "Play, pause and seek"],
@@ -997,17 +1127,48 @@ function Allowed() {
 	);
 }
 
+/** For the whole room, or only for this person. */
 function Settings() {
+	const [mine, setMine] = useState(false);
+	return (
+		<div class="tab stack">
+			<div class="seg">
+				<button class={mine ? "" : "on"} aria-pressed={!mine} onClick={() => setMine(false)}>
+					This room
+				</button>
+				<button class={mine ? "on" : ""} aria-pressed={mine} onClick={() => setMine(true)}>
+					Only for me
+				</button>
+			</div>
+			{mine ? <MySettings /> : <RoomSettings />}
+		</div>
+	);
+}
+
+function RoomSettings() {
 	const r = room.value!;
 	const may = can("settings");
 	const mine = st.self.value?.role ?? 0;
 	const set = (patch: SettingsPatch) => send({ t: "settings", patch });
 	return (
-		<div class="tab stack">
+		<div class="stack">
 			{!may && <p class="dim">Only moderators can change these settings.</p>}
 			<Field label="Room name">
 				<input key={r.title} defaultValue={r.title} maxLength={60} disabled={!may} onChange={e => set({ title: e.currentTarget.value })} />
 			</Field>
+			<Field label="About this room">
+				<textarea
+					key={r.about}
+					defaultValue={r.about}
+					maxLength={300}
+					rows={2}
+					disabled={!may}
+					placeholder="For example: horror films, every Friday at 9"
+					onChange={e => set({ about: e.currentTarget.value })}
+				/>
+			</Field>
+			<WhoCanJoin value={r.visibility} disabled={!may} onChange={visibility => set({ visibility })} />
+			{r.visibility === "private" && can("kick") && <Allowed />}
 			<Field label="What plays next">
 				<select value={r.mode} disabled={!may} onChange={e => set({ mode: e.currentTarget.value as QueueMode })}>
 					{MODES.map(([v, l]) => (
@@ -1018,10 +1179,26 @@ function Settings() {
 				</select>
 			</Field>
 			<label class="check">
-				<input type="checkbox" checked={r.autoSkip} disabled={!may} onChange={e => set({ autoSkip: e.currentTarget.checked })} /> Skip sponsors in YouTube videos
+				<input type="checkbox" checked={r.autoSkip} disabled={!may} onChange={e => set({ autoSkip: e.currentTarget.checked })} /> Skip parts of YouTube videos
 			</label>
-			<WhoCanJoin value={r.visibility} disabled={!may} onChange={visibility => set({ visibility })} />
-			{r.visibility === "private" && can("kick") && <Allowed />}
+			{r.autoSkip && (
+				<div class="skips">
+					{SKIPS.map(([k, label]) => {
+						const on = r.skipKinds ?? DEFAULT_SKIP;
+						return (
+							<label key={k} class="check">
+								<input
+									type="checkbox"
+									checked={on.includes(k)}
+									disabled={!may}
+									onChange={e => set({ skipKinds: e.currentTarget.checked ? [...on, k] : on.filter(x => x !== k) })}
+								/>{" "}
+								{label}
+							</label>
+						);
+					})}
+				</div>
+			)}
 			{may && (
 				<form
 					class="row"

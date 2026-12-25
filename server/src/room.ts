@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import {
 	type Action, type Media, type Perms, type Playback, type QueueItem, type QueueMode, type Role,
-	type ReadyCheck, type RoomState, type SettingsPatch, type Visibility, DEFAULT_PERMS, MAX_QUEUE, positionAt,
+	type ReadyCheck, type RoomState, type SettingsPatch, type Visibility, DEFAULT_PERMS, MAX_QUEUE, positionAt, SKIP_KINDS, type SkipKind,
 } from "../../shared/protocol.ts";
 import { cleanText } from "./auth.ts";
 import { enough, type Progress } from "./convert.ts";
@@ -17,6 +17,8 @@ export interface Saved {
 	pass: string | null;
 	mode: QueueMode;
 	autoSkip: boolean;
+	skipKinds?: SkipKind[];
+	about?: string;
 	perms: Perms;
 	roles: Record<string, Role>;
 	current: QueueItem | null;
@@ -28,7 +30,7 @@ export interface Saved {
 	invites?: { hash: string; until: number }[];
 }
 
-const MODES: QueueMode[] = ["queue", "vote", "loop", "repeat"];
+const MODES: QueueMode[] = ["queue", "vote", "loop", "repeat", "dj"];
 export const VISIBILITIES: Visibility[] = ["public", "unlisted", "private"];
 /** Players learn about new parts some seconds late, so rooms stay this far behind a running conversion. */
 const BEHIND = 15;
@@ -135,6 +137,21 @@ export class Room {
 		this.changed();
 	}
 
+	/** A guest signed in: everything this room knows about them now belongs to the account. */
+	reassign(from: string, to: string): void {
+		const s = this.s;
+		if (s.owner === from) s.owner = to;
+		if (Object.hasOwn(s.roles, from)) {
+			s.roles[to] = Math.max(s.roles[from], s.roles[to] ?? 0) as Role;
+			delete s.roles[from];
+		}
+		if (s.allowed && Object.hasOwn(s.allowed, from)) {
+			const { [from]: name, ...rest } = s.allowed;
+			s.allowed = { ...rest, [to]: name };
+		}
+		this.changed();
+	}
+
 	private majority(): number {
 		return Math.max(1, Math.ceil(this.present.size / 2));
 	}
@@ -234,18 +251,18 @@ export class Room {
 		this.s.current = item && { ...item, votes: [] };
 		this.skipVotes.clear();
 		this.endedVotes.clear();
-		this.s.play = { ...this.s.play, playing: item !== null && this.present.size > 0, wait: undefined, pos: 0, at: Date.now() };
+		this.s.play = { ...this.s.play, playing: item !== null && this.present.size > 0, wait: undefined, pos: item?.start ?? 0, at: Date.now() };
 		this.touch();
 	}
 
 	/** Moves on. A skip leaves "repeat" mode's current item; reaching the end replays it. */
 	advance(skipped: boolean): void {
 		const { mode, current, queue } = this.s;
-		if (mode === "repeat" && current && (!skipped || !queue.length)) {
+		if ((mode === "repeat" || mode === "dj") && current && (!skipped || !queue.length)) {
 			this.start(current);
 			return;
 		}
-		if (mode === "loop" && current) queue.push({ ...current, votes: [] });
+		if ((mode === "loop" || mode === "dj") && current) queue.push({ ...current, votes: [] });
 		let next = 0;
 		if (mode === "vote") queue.forEach((q, i) => q.votes.length > queue[next].votes.length && (next = i));
 		this.start(queue.splice(next, 1)[0] ?? null);
@@ -282,8 +299,15 @@ export class Room {
 		const i = this.index(id);
 		if (i < 0) return;
 		const [item] = this.s.queue.splice(i, 1);
-		if (this.s.mode === "loop" && this.s.current) this.s.queue.push({ ...this.s.current, votes: [] });
+		if ((this.s.mode === "loop" || this.s.mode === "dj") && this.s.current) this.s.queue.push({ ...this.s.current, votes: [] });
 		this.start(item);
+	}
+	edit(id: string, patch: { start?: number; subs?: string }): void {
+		const item = this.s.queue[this.index(id)];
+		if (!item) return;
+		if (patch.start !== undefined) item.start = patch.start > 0 && patch.start < (item.duration ?? 1e6) ? patch.start : undefined;
+		if (patch.subs !== undefined) item.subs = patch.subs || undefined;
+		this.touch();
 	}
 	shuffle(): void {
 		const a = this.s.queue;
@@ -350,6 +374,8 @@ export class Room {
 		if (patch.visibility && VISIBILITIES.includes(patch.visibility)) s.visibility = patch.visibility;
 		if (patch.mode && MODES.includes(patch.mode)) s.mode = patch.mode;
 		if (typeof patch.autoSkip === "boolean") s.autoSkip = patch.autoSkip;
+		if (Array.isArray(patch.skipKinds)) s.skipKinds = SKIP_KINDS.filter(k => patch.skipKinds!.includes(k));
+		if (patch.about !== undefined) s.about = cleanText(patch.about, 300) || undefined;
 		for (const [k, v] of Object.entries(patch.perms ?? {})) {
 			if (!Object.hasOwn(DEFAULT_PERMS, k)) continue;
 			const key = k as Action;

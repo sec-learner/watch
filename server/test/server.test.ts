@@ -555,3 +555,52 @@ test("saved rooms belong to one person", async () => {
 	await call("DELETE", `/api/rooms/${id}`, t);
 	own.ws.close();
 });
+
+test("a guest who signs in keeps rooms, places on lists and uploads", async () => {
+	const g = newGuest("Traveller");
+	const old = await uidOf(g);
+	const host = await register({ name: "Hostess", password: "password1" });
+	createRoom(blankRoom("claimed", old, "Mine", "unlisted", false));
+	const door = { ...blankRoom("claimed-door", await uidOf(host), "Private", "private", true), allowed: { [old]: "Traveller" } };
+	createRoom(door);
+	const session = findSession(g)!;
+	const { id } = await startUpload(session, { name: "half.mp4", size: 5000 });
+
+	const r = await call("POST", "/api/auth/register", g, { name: "Settled", password: "password1" });
+	const t = r.body.token as string;
+	assert.equal(findSession(g), null, "the guest token is used up");
+	const c = new Client(t, "claimed");
+	const w = await c.take("welcome");
+	assert.equal(w.members[0].role, 4);
+	await new Client(t, "claimed-door").take("welcome");
+	assert.equal((await call("GET", `/api/uploads/${id}`, t)).status, 200);
+
+	// Somebody else's guest token is needed to get at their things: an account token takes nothing.
+	const thief = await register({ name: "Thief", password: "password1" });
+	await call("POST", "/api/auth/login", t, { login: "Thief", password: "password1" });
+	assert.equal((await call("GET", `/api/uploads/${id}`, thief)).status, 404);
+	assert.equal((await call("GET", `/api/uploads/${id}`, t)).status, 200);
+});
+
+test("DJ mode, start times, editing the queue, description and skip choices", async () => {
+	const t = newGuest("Dj");
+	createRoom(blankRoom("dj-room", await uidOf(t), "Dj", "unlisted", false));
+	const c = new Client(t, "dj-room");
+	await c.take("welcome");
+	const v = (x: string, start?: number) => ({ kind: "file" as const, ref: `https://example.com/${x}.mp4`, title: x, duration: 100, start });
+	c.send({ t: "add", items: [v("a", 30), v("b")] });
+	const { room } = await c.take("room", m => m.room.queue.length === 1);
+	assert.equal(room.current!.title, "a");
+	assert.ok(room.play.pos >= 30 && room.play.pos < 32);
+	c.send({ t: "settings", patch: { mode: "dj", about: "Music  all day", skipKinds: ["intro", "bogus" as any] } });
+	const s = (await c.take("room", m => m.room.mode === "dj")).room;
+	assert.deepEqual([s.about, s.skipKinds], ["Music  all day", ["intro"]]);
+	c.send({ t: "edit", id: s.queue[0].id, start: 12 });
+	await c.take("room", m => m.room.queue[0]?.start === 12);
+	c.send({ t: "edit", id: s.queue[0].id, subs: "https://evil.example/x.vtt" });
+	await c.take("error");
+	c.send({ t: "skip" });
+	const next = (await c.take("room", m => m.room.current?.title === "b")).room;
+	assert.deepEqual(next.queue.map(q => q.title), ["a"], "nothing leaves the queue");
+	assert.ok(next.play.pos >= 12);
+});

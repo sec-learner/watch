@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import * as call from "./call.ts";
 import { can, cid, members } from "./store.ts";
 import { signal } from "@preact/signals";
@@ -92,14 +92,53 @@ function CallSettings() {
 	);
 }
 
+const NO_MIC = "No microphone found. You can still join and listen.";
+const BLOCKED = "The microphone is blocked. Allow it from the icon next to the address bar.";
+
+/** Tells before joining when nobody would hear you. Does not ask for anything. */
+function useMicHint(): string {
+	const [hint, setHint] = useState("");
+	useEffect(() => {
+		let p: PermissionStatus | undefined;
+		let gone = false;
+		const look = async () => {
+			const list = await navigator.mediaDevices?.enumerateDevices().catch(() => null);
+			if (gone) return;
+			setHint(list && !list.some(d => d.kind === "audioinput") ? NO_MIC : p?.state === "denied" ? BLOCKED : "");
+		};
+		look();
+		// Not every browser can tell.
+		navigator.permissions?.query({ name: "microphone" as PermissionName }).then(
+			s => {
+				if (gone) return;
+				p = s;
+				p.onchange = look;
+				look();
+			},
+			() => {},
+		);
+		navigator.mediaDevices?.addEventListener("devicechange", look);
+		return () => {
+			gone = true;
+			if (p) p.onchange = null;
+			navigator.mediaDevices?.removeEventListener("devicechange", look);
+		};
+	}, []);
+	return hint;
+}
+
 export function CallBar() {
+	const hint = useMicHint();
 	const n = members.value.filter(m => m.call).length;
 	const { mic, cam, screen } = call.mine.value;
 	if (call.active.value !== "yes")
 		return (
+			<div class="row wrap">
+			{hint && can("call") && <small class="michint">{hint}</small>}
 			<button class="row call" disabled={call.active.value === "joining" || !can("call")} onClick={call.join}>
 				<Icon name="phone" /> {call.active.value === "joining" ? "Connecting…" : n ? `Join call · ${n}` : "Start call"}
 			</button>
+			</div>
 		);
 	return (
 		<div class="row">

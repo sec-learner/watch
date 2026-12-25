@@ -106,7 +106,7 @@ try {
 	if (shots) {
 		await a.screenshot({ path: join(shots, "room.png") });
 		await b.screenshot({ path: join(shots, "phone.png"), fullPage: true });
-		await a.click(".tabs >> text=Room");
+		await a.click(".tabs >> text=Settings");
 		await a.screenshot({ path: join(shots, "settings.png") });
 	}
 
@@ -204,7 +204,7 @@ try {
 	await a.waitForSelector('.line:has-text("answer from full screen")');
 	console.log("ok  - and the whole chat opens over the film");
 	await b.click('.stage [aria-label="Full screen"]');
-	await until("leaving full screen puts all away", async () => (await b.locator(".over").count()) === 0);
+	await until("leaving full screen puts all away", async () => (await b.locator(".overchat, .mini").count()) === 0);
 	await a.click('[aria-label="Share your screen"]');
 	await until("a shared screen arrives", async () => (await b.locator(`${theirs}.wide.big video.fit`).count()) === 1 && (await size())[0] > 0);
 	if (shots) await b.screenshot({ path: join(shots, "large.png"), fullPage: true });

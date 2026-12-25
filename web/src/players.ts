@@ -1,5 +1,6 @@
 import type { Media } from "../../shared/protocol.ts";
-import { api } from "./api.ts";
+import { api, info } from "./api.ts";
+import { audio } from "./prefs.ts";
 
 export interface PlayerEvents {
 	ended(): void;
@@ -26,6 +27,8 @@ export interface Player {
 	smooth: boolean;
 	video?: HTMLVideoElement;
 	subtitles?(url: string | undefined): void;
+	/** Louder than the original, from 1 to 3. Missing where the browser does not let us at the sound. */
+	boost?(x: number): void;
 }
 
 /** Google Drive refuses players on other websites, so our server passes those files on. */
@@ -37,6 +40,10 @@ async function playable(ref: string): Promise<string> {
 
 async function html5(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Player> {
 	const v = document.createElement("video");
+	// Our own videos may live on another domain, which allows this. Without it their sound cannot be made louder.
+	const base = info.value?.uploadBase;
+	const ours = m.ref.startsWith(`${location.origin}/`) || (!!base && m.ref.startsWith(`${base}/media/`));
+	if (ours) v.crossOrigin = "anonymous";
 	v.playsInline = true;
 	v.preload = "auto";
 	el.append(v);
@@ -94,7 +101,24 @@ async function html5(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Playe
 	}
 
 	let blob = "";
+	let gain: GainNode | undefined;
+	const reachable = () => v.currentSrc.startsWith("blob:") || v.currentSrc.startsWith(`${location.origin}/`) || (ours && m.kind === "file");
 	return {
+		boost(x) {
+			// From then on all sound goes through here, so this only starts when somebody wants it.
+			if (!gain) {
+				if (x === 1 || !reachable()) return;
+				const c = audio();
+				gain = c.createGain();
+				const limiter = c.createDynamicsCompressor();
+				limiter.threshold.value = -3;
+				limiter.knee.value = 0;
+				limiter.ratio.value = 20;
+				limiter.attack.value = 0.002;
+				c.createMediaElementSource(v).connect(gain).connect(limiter).connect(c.destination);
+			}
+			gain.gain.value = x;
+		},
 		smooth: true,
 		video: v,
 		play() {
@@ -164,7 +188,7 @@ const YT_ERRORS: Record<number, string> = {
 	150: "The owner does not allow this video outside YouTube.",
 };
 
-async function youtube(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Player> {
+async function youtube(el: HTMLElement, m: Media, ev: PlayerEvents, captions: boolean): Promise<Player> {
 	const YT = await loadYouTube();
 	const slot = document.createElement("div");
 	el.append(slot);
@@ -174,7 +198,7 @@ async function youtube(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Pla
 			videoId: m.ref,
 			width: "100%",
 			height: "100%",
-			playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, origin: location.origin },
+			playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, origin: location.origin, ...(captions && { cc_load_policy: 1 }) },
 			events: {
 				onReady: () => resolve(player),
 				onStateChange: (e: { data: number }) => {
@@ -268,8 +292,8 @@ async function vimeo(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Playe
 	};
 }
 
-export function createPlayer(el: HTMLElement, m: Media, ev: PlayerEvents): Promise<Player> {
-	if (m.kind === "youtube") return youtube(el, m, ev);
+export function createPlayer(el: HTMLElement, m: Media, ev: PlayerEvents, captions: boolean): Promise<Player> {
+	if (m.kind === "youtube") return youtube(el, m, ev, captions);
 	if (m.kind === "vimeo") return vimeo(el, m, ev);
 	return html5(el, m, ev);
 }
