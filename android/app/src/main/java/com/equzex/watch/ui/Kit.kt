@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.layout.ContentScale
@@ -52,7 +53,14 @@ import coil3.compose.AsyncImage
 import com.equzex.watch.net.MediaLike
 import com.equzex.watch.net.clock
 
-val Violet = Color(0xFF7C5CFF)
+/** The color people pick for buttons and marks. */
+var Violet by mutableStateOf(Color(0xFF7C5CFF))
+	private set
+/** The same colors as in web/src/prefs.ts. */
+val ACCENTS = listOf(
+	"violet" to Color(0xFF7C5CFF), "blue" to Color(0xFF2F74E6), "green" to Color(0xFF12875A),
+	"orange" to Color(0xFFC9540F), "pink" to Color(0xFFCF3580), "red" to Color(0xFFD43A48),
+)
 val Cyan = Color(0xFF22D3EE)
 val Good = Color(0xFF3DDC97)
 val Warn = Color(0xFFFFC857)
@@ -60,7 +68,7 @@ val THEMES = listOf("dark", "midnight", "light")
 
 private fun dark(bg: Color, panel: Color, raise: Color) = darkColorScheme(
 	primary = Violet, onPrimary = Color.White, secondary = Cyan,
-	secondaryContainer = Color(0xFF332A66), onSecondaryContainer = Color.White,
+	secondaryContainer = lerp(bg, Violet, .33f), onSecondaryContainer = Color.White,
 	background = bg, onBackground = Color(0xFFF5F6FA), surface = bg, onSurface = Color(0xFFF5F6FA),
 	surfaceVariant = panel, onSurfaceVariant = Color(0xFF9AA3B5), surfaceContainer = panel, surfaceContainerHigh = raise,
 	surfaceContainerHighest = raise, surfaceContainerLow = panel, outline = Color(0xFF454E63), outlineVariant = Color(0xFF2B3242),
@@ -68,12 +76,13 @@ private fun dark(bg: Color, panel: Color, raise: Color) = darkColorScheme(
 )
 
 @Composable
-fun AppTheme(name: String, content: @Composable () -> Unit) {
+fun AppTheme(name: String, accent: String, content: @Composable () -> Unit) {
+	Violet = ACCENTS.find { it.first == accent }?.second ?: ACCENTS[0].second
 	val colors = when (name) {
 		"light" -> lightColorScheme(
-			primary = Color(0xFF6343F0), secondary = Color(0xFF0B8BA3), background = Color(0xFFF3F4F9), surface = Color(0xFFF3F4F9),
+			primary = if (accent == "violet") Color(0xFF6343F0) else Violet, onPrimary = Color.White, secondary = Color(0xFF0B8BA3), background = Color(0xFFF3F4F9), surface = Color(0xFFF3F4F9),
 			surfaceVariant = Color.White, surfaceContainer = Color.White, surfaceContainerLow = Color.White,
-			surfaceContainerHigh = Color(0xFFE8EAF4), surfaceContainerHighest = Color(0xFFE8EAF4), secondaryContainer = Color(0xFFDDD6FF),
+			surfaceContainerHigh = Color(0xFFE8EAF4), surfaceContainerHighest = Color(0xFFE8EAF4), secondaryContainer = lerp(Color.White, Violet, .22f),
 		)
 		"midnight" -> dark(Color.Black, Color(0xFF0B0D12), Color(0xFF171B24))
 		else -> dark(Color(0xFF0D0F14), Color(0xFF161A23), Color(0xFF202633))
@@ -108,6 +117,9 @@ enum class Glyph(path: String) {
 	Chat("M4 5h16v11H9l-5 4z"),
 	Close("M6 6l12 12M18 6L6 18"),
 	Up("M12 19V5M6 11l6-6 6 6"),
+	Down("M12 5v14M6 13l6 6 6-6"),
+	More("M12 5h.01M12 12h.01M12 19h.01"),
+	Edit("M4 20l1-5L16 4l4 4L9 19z"),
 	Top("M5 4h14M12 20V8M6 14l6-6 6 6"),
 	Shuffle("M3 7h4l10 10h4M3 17h4l3-3M14 10l3-3h4M18 4l3 3-3 3M18 14l3 3-3 3"),
 	Link("M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"),

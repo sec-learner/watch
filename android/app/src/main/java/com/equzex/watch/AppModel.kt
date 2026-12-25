@@ -18,6 +18,7 @@ import com.equzex.watch.net.Me
 import com.equzex.watch.net.Media
 import com.equzex.watch.net.RoomClient
 import com.equzex.watch.net.ServerInfo
+import com.equzex.watch.net.Upload
 import com.equzex.watch.net.inviteCode
 import com.equzex.watch.net.newer
 import com.equzex.watch.net.roomCode
@@ -40,6 +41,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 	val api = Api(prefs)
 	val client = RoomClient(api, viewModelScope)
 	val call = CallEngine(app, api, client, viewModelScope)
+	val my = Choices(prefs)
 	val messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
 	var screen by mutableStateOf<Screen>(Screen.Home)
@@ -59,8 +61,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
 	init {
 		call.onProblem = ::say
+		client.onNews = my::ding
 		Uploads.open = client
-		Uploads.say = ::say
 		viewModelScope.launch { client.notices.collect(::say) }
 		start()
 	}
@@ -163,14 +165,20 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
 	/** Goes on when the room or the app is closed. */
 	fun upload(uri: Uri) {
-		val room = client.room.value?.id ?: return
-		Uploads.start(getApplication(), api, uri, room, client.password)
+		if (Uploads.job?.running == true) return say("One upload at a time. Wait for this one, or cancel it.")
+		Uploads.start(getApplication(), api, uri, client.room.value?.id, client.password)
+	}
+
+	/** Opens a new room that starts with this video. */
+	fun watch(u: Upload) = run {
+		val id = api.createRoom { put("title", u.name.replace(Regex("\\.\\w{2,4}$"), "").take(60)) }
+		openRoom(id)
+		shared = u.url
 	}
 
 	override fun onCleared() {
 		if (Uploads.open === client) {
 			Uploads.open = null
-			Uploads.say = null
 		}
 		quitRoom()
 	}

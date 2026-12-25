@@ -56,6 +56,8 @@ class RoomClient(private val api: Api, private val scope: CoroutineScope) {
 	private var gotInvite: ((String) -> Unit)? = null
 	val notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
 	var onCall: ((CallEvent) -> Unit)? = null
+	/** Somebody wrote (false) or wants to come in (true). */
+	var onNews: ((Boolean) -> Unit)? = null
 	var cid = ""
 		private set
 	var uid = ""
@@ -219,6 +221,7 @@ class RoomClient(private val api: Api, private val scope: CoroutineScope) {
 				val line = m.field<ChatLine>("line")
 				chat.update { (it + line).takeLast(200) }
 				line.uid?.let(::stopsTyping)
+				if (line.uid != null && line.uid != uid) onNews?.invoke(false)
 			}
 			"typing" -> {
 				val who = m.text("uid")
@@ -241,7 +244,11 @@ class RoomClient(private val api: Api, private val scope: CoroutineScope) {
 				tries = 0
 				waiting.value = true
 			}
-			"door" -> door.value = AppJson.decodeFromJsonElement(m)
+			"door" -> {
+				val d = AppJson.decodeFromJsonElement<Door>(m)
+				if (d.waiting.size > (door.value?.waiting?.size ?: 0)) onNews?.invoke(true)
+				door.value = d
+			}
 			"invite" -> {
 				gotInvite?.invoke(m.text("code"))
 				gotInvite = null

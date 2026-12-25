@@ -9,11 +9,13 @@ import com.equzex.watch.net.Api
 import com.equzex.watch.net.AppJson
 import com.equzex.watch.net.Media
 import com.equzex.watch.net.RoomClient
+import com.equzex.watch.net.Upload
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -27,57 +29,94 @@ import kotlinx.serialization.json.put
  */
 object Uploads {
 	private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-	private var job: Job? = null
+	private var work: Job? = null
+	private val paused = MutableStateFlow(false)
+	private var app: Context? = null
 
-	/** From 0 to 1, or null when nothing is being uploaded. */
-	var progress by mutableStateOf<Float?>(null)
+	data class State(
+		val name: String,
+		val size: Long,
+		/** From 0 to 1. */
+		val done: Float = 0f,
+		val converting: Boolean = false,
+		val paused: Boolean = false,
+		val result: Upload? = null,
+		/** It is in the queue of the room. */
+		val added: Boolean = false,
+		val error: String? = null,
+	) {
+		val running get() = result == null && error == null
+		val label
+			get() = when {
+				error != null -> "Upload failed"
+				result != null -> "Uploaded"
+				else -> "${if (converting) "Converting" else if (paused) "Paused" else "Uploading"} ${(done * 100).toInt()}%"
+			}
+	}
+
+	/** The upload that runs or has just ended. */
+	var job by mutableStateOf<State?>(null)
 		private set
-	var converting by mutableStateOf(false)
-		private set
+	/** Only one line of it is shown. */
+	var small by mutableStateOf(false)
 
 	/** The room that is open in the app, with its connection. Set while the app is there to use it. */
 	var open: RoomClient? = null
-	/** Shows a message in the app. Null while the app is closed. */
-	var say: ((String) -> Unit)? = null
 
-	/** Uploads a video and adds it to the queue of [room]. */
-	fun start(app: Context, api: Api, uri: Uri, room: String, password: String?) {
-		if (progress != null) return
-		progress = 0f
+	private fun set(f: State.() -> State) {
+		val before = job ?: return
+		job = before.f()
+		if (job?.label != before.label && job?.running == true) app?.let(UploadService::update)
+	}
+
+	/** Uploads a video and adds it to the queue of [room], if there is one. */
+	fun start(app: Context, api: Api, uri: Uri, room: String?, password: String?) {
+		if (job?.running == true) return
+		this.app = app
+		paused.value = false
+		small = false
+		job = State("", 0)
 		UploadService.update(app)
-		job = scope.launch {
+		work = scope.launch {
 			var end: String? = null
 			try {
-				val u = api.upload(app.contentResolver, uri, api.info()) { p, c ->
-					scope.launch {
-						if (progress == null || job?.isActive != true) return@launch
-						val before = label()
-						progress = p
-						converting = c
-						if (label() != before) UploadService.update(app)
-					}
+				val (name, size) = api.describe(app.contentResolver, uri)
+				set { copy(name = name, size = size) }
+				val u = api.upload(app.contentResolver, uri, name, size, api.info(), paused) { p, c ->
+					scope.launch { if (job?.running == true && work?.isActive == true) set { copy(done = p, converting = c, paused = paused && !c) } }
 				}
-				val added = add(api, Media("file", u.url, u.name, u.thumb), room, password)
-				end = if (added) "“${u.name}” is in the queue." else "“${u.name}” is ready. You find it under My videos."
-				if (!added) say?.invoke(end)
+				val added = room != null && add(api, Media("file", u.url, u.name, u.thumb), room, password)
+				end = if (added) "“${u.name}” is in the queue." else "“${u.name}” is ready."
+				set { copy(result = u, added = added) }
 			} catch (e: CancellationException) {
+				job = null
 				throw e
 			} catch (e: Exception) {
-				end = "Upload failed. ${e.message ?: ""}".trim()
-				say?.invoke(end)
+				val why = e.message ?: "Something went wrong."
+				end = "Upload failed. $why"
+				set { copy(error = why) }
 			} finally {
-				progress = null
-				converting = false
 				UploadService.finish(app, end)
 			}
 		}
 	}
 
-	fun cancel() {
-		job?.cancel()
+	fun pause(on: Boolean) {
+		if (job?.running != true || job?.converting == true) return
+		paused.value = on
+		set { copy(paused = on) }
 	}
 
-	fun label(): String = "${if (converting) "Converting" else "Uploading"} ${((progress ?: 0f) * 100).toInt()}%"
+	fun cancel() {
+		work?.cancel()
+	}
+
+	/** Puts the finished one away. */
+	fun dismiss() {
+		if (job?.running != true) job = null
+	}
+
+	fun wasAdded() = set { copy(added = true) }
 
 	private suspend fun add(api: Api, m: Media, room: String, password: String?): Boolean {
 		fun send(c: RoomClient) = c.send("add") { put("items", AppJson.encodeToJsonElement(listOf(m))) }

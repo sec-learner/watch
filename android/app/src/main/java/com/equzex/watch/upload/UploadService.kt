@@ -28,7 +28,11 @@ class UploadService : Service() {
 	override fun onBind(intent: Intent?): IBinder? = null
 
 	override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-		if (intent?.action == CANCEL) Uploads.cancel()
+		when (intent?.action) {
+			CANCEL -> Uploads.cancel()
+			PAUSE -> Uploads.pause(true)
+			RESUME -> Uploads.pause(false)
+		}
 		try {
 			val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
 			ServiceCompat.startForeground(this, RUNNING, progress(this), type)
@@ -38,7 +42,7 @@ class UploadService : Service() {
 			stopSelf()
 		}
 		running = true
-		if (Uploads.progress == null) stopSelf()
+		if (Uploads.job?.running != true) stopSelf()
 		else if (awake == null) awake = getSystemService(PowerManager::class.java)
 			.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "equzex:upload").apply { acquire(6 * 3_600_000L) }
 		return START_NOT_STICKY
@@ -58,6 +62,8 @@ class UploadService : Service() {
 		private const val RUNNING = 2
 		private const val DONE = 3
 		private const val CANCEL = "cancel"
+		private const val PAUSE = "pause"
+		private const val RESUME = "resume"
 		private var running = false
 
 		private fun manager(c: Context) = c.getSystemService(NotificationManager::class.java)
@@ -71,12 +77,14 @@ class UploadService : Service() {
 		}
 
 		private fun progress(c: Context): Notification {
-			val cancel = PendingIntent.getService(c, 0, Intent(c, UploadService::class.java).setAction(CANCEL), PendingIntent.FLAG_IMMUTABLE)
-			return base(c).setContentTitle(Uploads.label())
-				.setContentText("The video is added to your room when it is ready.")
-				.setProgress(100, ((Uploads.progress ?: 0f) * 100).toInt(), false)
+			fun act(what: String) = PendingIntent.getService(c, 0, Intent(c, UploadService::class.java).setAction(what), PendingIntent.FLAG_IMMUTABLE)
+			val j = Uploads.job
+			return base(c).setContentTitle(j?.label ?: "Uploading")
+				.setContentText(j?.name)
+				.setProgress(100, ((j?.done ?: 0f) * 100).toInt(), false)
 				.setOngoing(true).setOnlyAlertOnce(true)
-				.addAction(0, "Cancel", cancel)
+				.apply { if (j?.converting == false) addAction(0, if (j.paused) "Resume" else "Pause", act(if (j.paused) RESUME else PAUSE)) }
+				.addAction(0, "Cancel", act(CANCEL))
 				.build()
 		}
 

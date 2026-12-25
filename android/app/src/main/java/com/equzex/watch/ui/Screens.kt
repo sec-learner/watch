@@ -59,12 +59,13 @@ import com.equzex.watch.net.RoomSummary
 import com.equzex.watch.net.Upload
 import com.equzex.watch.net.inviteCode
 import com.equzex.watch.net.roomCode
+import com.equzex.watch.upload.Uploads
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.serialization.json.put
 
 @Composable
-fun App(m: AppModel) = AppTheme(m.theme) {
+fun App(m: AppModel) = AppTheme(m.theme, m.my.accent) {
 	val bar = remember { SnackbarHostState() }
 	// A newer message replaces the one on screen.
 	LaunchedEffect(Unit) { m.messages.collectLatest { bar.showSnackbar(it) } }
@@ -116,6 +117,7 @@ private fun Home(m: AppModel) {
 	var options by remember { mutableStateOf(false) }
 	var deleting by remember { mutableStateOf<RoomSummary?>(null) }
 	var round by remember { mutableIntStateOf(0) }
+	val upload = rememberUploader(m)
 	val account = m.me?.account == true
 	val life = LocalLifecycleOwner.current
 	LaunchedEffect(account, round) {
@@ -134,6 +136,7 @@ private fun Home(m: AppModel) {
 				Text(m.me?.name.orEmpty(), Modifier.widthIn(max = 160.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
 			}
 		}
+		UploadBox(m)
 		LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
 			m.update?.let { u ->
 				item {
@@ -154,6 +157,7 @@ private fun Home(m: AppModel) {
 					OutlinedButton({ options = true }) { Text("With options") }
 				}
 			}
+			item { GlyphTextButton(Glyph.Upload, "Upload a video", Uploads.job?.running != true, onClick = upload) }
 			item {
 				Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
 					Input(code, "Room link or code", Modifier.weight(1f)) { code = it }
@@ -250,6 +254,7 @@ fun Toggle(label: String, on: Boolean, enabled: Boolean = true, change: (Boolean
 @Composable
 private fun Account(m: AppModel) = Column(Modifier.fillMaxSize().safeDrawingPadding()) {
 	Top("Account", { m.home() })
+	UploadBox(m)
 	Column(Modifier.verticalScroll(rememberScrollState()).imePadding().padding(16.dp), Arrangement.spacedBy(16.dp)) {
 		m.me?.let { me ->
 			Panel {
@@ -294,10 +299,7 @@ private fun Account(m: AppModel) = Column(Modifier.fillMaxSize().safeDrawingPadd
 			} else SignIn(m)
 		}
 		Panel {
-			Heading("Theme")
-			Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-				THEMES.forEach { t -> FilterChip(m.theme == t, { m.pickTheme(t) }, { Text(t.replaceFirstChar(Char::uppercase)) }) }
-			}
+			MySettings(m)
 		}
 		Panel {
 			var server by remember { mutableStateOf(m.api.server) }
@@ -356,21 +358,26 @@ private fun SignIn(m: AppModel) = Panel {
 
 @Composable
 private fun Library(m: AppModel) = Panel {
+	val context = LocalContext.current
 	var list by remember { mutableStateOf<List<Upload>?>(null) }
 	var round by remember { mutableIntStateOf(0) }
 	LaunchedEffect(round) { runCatching { m.api.uploads() }.onSuccess { list = it } }
 	Heading("Your videos")
-	if (list.isNullOrEmpty()) Dim("Videos you upload in a room are kept here.")
+	if (list.isNullOrEmpty()) Dim("Videos you upload are kept here.")
 	list?.forEach { u ->
-		Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+		Row(verticalAlignment = Alignment.CenterVertically) {
 			Thumb(u.thumb, null, Modifier.size(80.dp, 45.dp))
-			Column(Modifier.weight(1f)) {
+			Column(Modifier.weight(1f).padding(start = 10.dp)) {
 				Text(u.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-				Dim("${u.size / 1048576 + 1} MB")
+				Dim("${u.size / 1048576 + 1} MB · ${java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM, java.util.Locale.ENGLISH).format(u.created.toLong())}")
 			}
 			var sure by remember(u.id) { mutableStateOf(false) }
 			if (sure) TextButton({ m.run { m.api.deleteUpload(u.id); round++ } }) { Text("Really delete?") }
-			else GlyphButton(Glyph.Close, "Delete ${u.name}") { sure = true }
+			else {
+				GlyphButton(Glyph.Play, "Watch ${u.name} in a new room") { m.watch(u) }
+				GlyphButton(Glyph.Link, "Copy the link of ${u.name}") { copyLink(m, context, u.url) }
+				GlyphButton(Glyph.Close, "Delete ${u.name}") { sure = true }
+			}
 		}
 	}
 }

@@ -55,6 +55,7 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -114,7 +115,10 @@ import com.equzex.watch.net.REACTIONS
 import com.equzex.watch.net.ROLE_NAMES
 import com.equzex.watch.net.ReadyCheck
 import com.equzex.watch.net.RoomState
+import com.equzex.watch.net.DEFAULT_SKIP
 import com.equzex.watch.net.clock
+import com.equzex.watch.net.linkIn
+import com.equzex.watch.net.seconds
 import com.equzex.watch.play.PlayerEvents
 import com.equzex.watch.play.Sync
 import com.equzex.watch.play.createPlayer
@@ -124,6 +128,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import org.webrtc.PeerConnection
 import org.webrtc.RendererCommon
@@ -178,6 +184,7 @@ private fun InRoom(m: AppModel, r: RoomState, members: List<Member>) {
 	/** Whose picture covers the screen, and whether it is a wide one. */
 	var big by remember { mutableStateOf<String?>(null) }
 	var wide by remember(big) { mutableStateOf(false) }
+	var tab by remember { mutableIntStateOf(0) }
 	val bare = m.inPip
 	BackHandler(full) { full = false }
 	DisposableEffect(full, big, wide) {
@@ -205,10 +212,16 @@ private fun InRoom(m: AppModel, r: RoomState, members: List<Member>) {
 	Box { Column(if (bare) base else base.safeDrawingPadding().imePadding()) {
 		if (!full && !bare) Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
 			GlyphButton(Glyph.Back, "Leave the room") { m.home() }
-			Text(
-				r.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
-				maxLines = 1, overflow = TextOverflow.Ellipsis,
-			)
+			// Nothing may cover YouTube's small player, so there the last message takes the place of the title for a moment.
+			val news = if (r.current.embedded && tab != 1) freshLines(m).lastOrNull() else null
+			if (news != null) Text(chatText(news), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+			else Column(Modifier.weight(1f)) {
+				Text(r.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+				if (!r.about.isNullOrEmpty()) Text(
+					r.about, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+					maxLines = 1, overflow = TextOverflow.Ellipsis,
+				)
+			}
 			if (!online) Dim("Reconnecting…", Modifier.padding(end = 6.dp))
 			SaveButton(m, r, members)
 			GlyphButton(Glyph.Link, "Invite") {
@@ -222,15 +235,16 @@ private fun InRoom(m: AppModel, r: RoomState, members: List<Member>) {
 		}
 		if (!full && !bare) Knocks(m)
 		// Always at the same place in the layout, so that full screen and the small window keep the player.
-		Stage(m, r, members, full, bare, if (full || bare) Modifier.weight(1f) else Modifier) { full = !full }
+		Stage(m, r, members, full, bare, if (full || bare) Modifier.weight(1f) else Modifier, { tab = 1 }) { full = !full }
 		if (!full && !bare) {
 			// The keyboard needs the space.
 			if (!WindowInsets.isImeVisible) {
 				CallBar(m, r, members)
+				UploadBox(m)
 				// Two views of the same kind cannot lie on top of each other.
 				if (big == null) Tiles(m, members) { big = it }
 			}
-			Tabs(m, r, members, Modifier.weight(1f))
+			Tabs(m, r, members, tab, { tab = it }, Modifier.weight(1f))
 		}
 	}
 	big?.let { id -> if (!bare) BigPicture(m, id, members, { wide = it }) { big = null } } }
@@ -299,7 +313,7 @@ private fun AllowedPeople(m: AppModel) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolean, bare: Boolean, modifier: Modifier, toggleFull: () -> Unit) {
+private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolean, bare: Boolean, modifier: Modifier, openChat: () -> Unit, toggleFull: () -> Unit) {
 	val client = m.client
 	val cur = r.current
 	var pos by remember { mutableDoubleStateOf(0.0) }
@@ -308,6 +322,9 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 	var problem by remember(cur?.id) { mutableStateOf<String?>(null) }
 	var sounds by remember(cur?.id) { mutableStateOf<Sounds?>(null) }
 	var chatting by remember { mutableStateOf(false) }
+	val layer = !bare && (full || (cur != null && !cur.embedded))
+	LaunchedEffect(full, layer) { if (!full) chatting = false }
+	BackHandler(chatting && layer) { chatting = false }
 
 	Column(modifier) {
 		Box(
@@ -315,7 +332,7 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 			Alignment.Center,
 		) {
 			if (cur == null) Text("Nothing is playing. Add a video below.", color = Color.White)
-			else key(cur.id) {
+			else key(cur.id, cur.kind == "youtube" && m.my.captions) {
 				PlayerBox(m, cur, { p, d -> pos = p; dur = d }, { sounds = it }) { problem = it }
 			}
 			problem?.let {
@@ -329,12 +346,12 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 				}
 			}
 			if (problem == null) r.ready?.let { Ready(m, it, members, bare) }
-			if (full && !bare) Row(Modifier.fillMaxSize().padding(8.dp), verticalAlignment = Alignment.Bottom) {
+			if (layer) Row(Modifier.fillMaxSize().padding(8.dp), verticalAlignment = Alignment.Bottom) {
 				Box(Modifier.weight(1f).fillMaxHeight()) {
-					if (!chatting) FreshChat(m, Modifier.align(Alignment.BottomStart).fillMaxWidth(.45f))
-					MiniTiles(m, members, Modifier.align(Alignment.BottomEnd))
+					if (!chatting) FreshChat(m, Modifier.align(Alignment.BottomStart).fillMaxWidth(if (full) .45f else .75f))
+					if (full) MiniTiles(m, members, Modifier.align(Alignment.BottomEnd))
 				}
-				if (chatting) OverChat(m, Modifier.padding(start = 8.dp))
+				if (chatting) OverChat(m, Modifier.fillMaxWidth(if (full) .4f else .7f).padding(start = 8.dp))
 			}
 			val floats by client.floats.collectAsStateWithLifecycle()
 			if (!bare) BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -405,7 +422,7 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 						}
 					}
 				}
-				if (full) GlyphButton(Glyph.Chat, "Chat", on = chatting) { chatting = !chatting }
+				GlyphButton(Glyph.Chat, "Chat over the video", on = layer && chatting) { if (layer) chatting = !chatting else openChat() }
 				GlyphButton(Glyph.Full, "Full screen", onClick = toggleFull)
 			}
 		}
@@ -473,7 +490,7 @@ private fun PlayerBox(m: AppModel, item: QueueItem, progress: (Double, Double) -
 	var choose: (Int) -> Unit = {}
 	var picked = false
 	val player = remember {
-		createPlayer(context, item, m.api.server, object : PlayerEvents {
+		createPlayer(context, item, m.api.server, m.my.captions, object : PlayerEvents {
 			override fun ended() = client.send("ended") { put("id", item.id) }
 			override fun buffering(on: Boolean) = client.send("status") { put("status", if (on) "buffering" else "ok") }
 			override fun error(message: String) = fail(message)
@@ -511,7 +528,13 @@ private fun PlayerBox(m: AppModel, item: QueueItem, progress: (Double, Double) -
 	LaunchedEffect(item.subs) { player.subtitles(item.subs) }
 
 	var skips by remember { mutableStateOf(emptyList<List<Double>>()) }
-	if (item.kind == "youtube") LaunchedEffect(Unit) { runCatching { m.api.segments(item.ref) }.onSuccess { skips = it } }
+	val state by client.room.collectAsStateWithLifecycle()
+	val kinds = if (state?.autoSkip == true) state?.skipKinds ?: DEFAULT_SKIP else emptyList()
+	if (item.kind == "youtube") LaunchedEffect(kinds) {
+		skips = emptyList()
+		if (kinds.isNotEmpty()) runCatching { m.api.segments(item.ref, kinds) }.onSuccess { skips = it }
+	}
+	LaunchedEffect(m.my.boost) { player.boost(m.my.boost) }
 
 	// Quieter while someone talks. In small steps, so that it fades instead of jumping, and slower on the way back.
 	val talking by m.call.talking.collectAsStateWithLifecycle()
@@ -571,7 +594,7 @@ private fun PlayerBox(m: AppModel, item: QueueItem, progress: (Double, Double) -
 					skips.find { want >= it[0] && want < it[1] - 1 }?.let {
 						lastSkip = now
 						client.send("seek") { put("pos", it[1]) }
-						m.say("Sponsor skipped.")
+						m.say("Part skipped.")
 					}
 				}
 			}
@@ -582,6 +605,8 @@ private fun PlayerBox(m: AppModel, item: QueueItem, progress: (Double, Double) -
 }
 
 // ---- call ----
+
+private const val NO_MIC = "The microphone is not allowed, so you can only listen. Allow it for this app in the phone's settings."
 
 @Composable
 private fun CallBar(m: AppModel, r: RoomState, members: List<Member>) {
@@ -594,8 +619,13 @@ private fun CallBar(m: AppModel, r: RoomState, members: List<Member>) {
 	if (settings) CallSettings(m, members) { settings = false }
 	fun has(p: String) = ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED
 	// Joining goes ahead even without the microphone: you can still listen.
-	val askJoin = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { call.join() }
-	val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (!call.pushToTalk.value) call.toggleMic() }
+	val askJoin = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+		if (!has(Manifest.permission.RECORD_AUDIO)) m.say(NO_MIC)
+		call.join()
+	}
+	val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+		if (!ok) m.say(NO_MIC) else if (!call.pushToTalk.value) call.toggleMic()
+	}
 	val askCam = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { call.toggleCam() }
 	val askScreen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
 		val d = it.data
@@ -777,27 +807,38 @@ private fun MiniTiles(m: AppModel, members: List<Member>, modifier: Modifier) {
 	}
 }
 
-/** New messages float over the picture for a moment. */
+/** The messages of the last seconds. */
 @Composable
-private fun FreshChat(m: AppModel, modifier: Modifier) {
+private fun freshLines(m: AppModel): List<ChatLine> {
 	val lines by m.client.chat.collectAsStateWithLifecycle()
-	var now by remember { mutableDoubleStateOf(m.client.serverNow().toDouble()) }
+	var now by remember { mutableDoubleStateOf(m.client.serverNow()) }
 	LaunchedEffect(lines) {
 		while (true) {
-			now = m.client.serverNow().toDouble()
+			now = m.client.serverNow()
 			delay(1000)
 		}
 	}
+	return if (m.my.chatOver) lines.filter { it.uid != null && now - it.at < 8000 }.takeLast(4) else emptyList()
+}
+
+private fun chatText(c: ChatLine) = androidx.compose.ui.text.buildAnnotatedString {
+	pushStyle(androidx.compose.ui.text.SpanStyle(Cyan, fontWeight = FontWeight.Bold))
+	append(c.name.orEmpty())
+	pop()
+	append("  ${c.text}")
+}
+
+/** YouTube and Vimeo play in their own player. */
+private val QueueItem?.embedded get() = this?.kind == "youtube" || this?.kind == "vimeo"
+
+/** New messages float over the picture for a moment. */
+@Composable
+private fun FreshChat(m: AppModel, modifier: Modifier) {
 	Column(modifier, Arrangement.spacedBy(4.dp)) {
-		lines.filter { it.uid != null && now - it.at < 8000 }.takeLast(4).forEach { c ->
+		freshLines(m).forEach { c ->
 			key(c.id) {
 				Text(
-					androidx.compose.ui.text.buildAnnotatedString {
-						pushStyle(androidx.compose.ui.text.SpanStyle(Cyan, fontWeight = FontWeight.Bold))
-						append(c.name.orEmpty())
-						pop()
-						append("  ${c.text}")
-					},
+					chatText(c),
 					Modifier.background(Color(0xAA000000), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
 					color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
 				)
@@ -806,10 +847,10 @@ private fun FreshChat(m: AppModel, modifier: Modifier) {
 	}
 }
 
-/** The whole chat, see-through, at the side of the full screen. */
+/** The whole chat, see-through, at the side of the video. */
 @Composable
 private fun OverChat(m: AppModel, modifier: Modifier) = androidx.compose.material3.Surface(
-	modifier.fillMaxHeight().fillMaxWidth(.4f), RoundedCornerShape(14.dp), MaterialTheme.colorScheme.surface.copy(alpha = .8f), MaterialTheme.colorScheme.onSurface,
+	modifier.fillMaxHeight(), RoundedCornerShape(14.dp), MaterialTheme.colorScheme.surface.copy(alpha = .8f), MaterialTheme.colorScheme.onSurface,
 ) { ChatTab(m) }
 
 /** One person's camera or shared screen over the whole display. */
@@ -833,7 +874,7 @@ private fun BigPicture(m: AppModel, id: String, members: List<Member>, onWide: (
 		key(track) { VideoView(call, track, own && c.cam, true, onWide) }
 		var chatting by remember { mutableStateOf(false) }
 		Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(8.dp)) {
-			if (chatting) OverChat(m, Modifier.align(Alignment.BottomEnd).padding(top = 60.dp))
+			if (chatting) OverChat(m, Modifier.align(Alignment.BottomEnd).fillMaxWidth(.4f).padding(top = 60.dp))
 			else FreshChat(m, Modifier.align(Alignment.BottomStart).fillMaxWidth(.6f))
 		}
 		Row(Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp).background(Color(0xAA000000), RoundedCornerShape(22.dp)), verticalAlignment = Alignment.CenterVertically) {
@@ -877,16 +918,15 @@ private fun VideoView(call: CallEngine, track: VideoTrack, mirror: Boolean, fit:
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Tabs(m: AppModel, r: RoomState, members: List<Member>, modifier: Modifier) {
-	var tab by remember { mutableIntStateOf(0) }
+private fun Tabs(m: AppModel, r: RoomState, members: List<Member>, tab: Int, pick: (Int) -> Unit, modifier: Modifier) {
 	val chat by m.client.chat.collectAsStateWithLifecycle()
 	val lines = chat.lastOrNull { it.uid != null && it.uid != m.client.uid }?.id
 	var read by remember { mutableStateOf(lines) }
 	if (tab == 1) LaunchedEffect(lines) { read = lines }
 	Column(modifier) {
 		PrimaryTabRow(tab, containerColor = MaterialTheme.colorScheme.background) {
-			listOf(if (r.queue.isEmpty()) "Queue" else "Queue ${r.queue.size}", "Chat", "People ${members.size}", "Room").forEachIndexed { i, t ->
-				Tab(tab == i, { tab = i }, unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant, text = {
+			listOf(if (r.queue.isEmpty()) "Queue" else "Queue ${r.queue.size}", "Chat", "People ${members.size}", "Settings").forEachIndexed { i, t ->
+				Tab(tab == i, { pick(i) }, unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant, text = {
 					Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
 						Text(t, maxLines = 1)
 						if (i == 1 && tab != 1 && lines != read) Badge(containerColor = Cyan)
@@ -903,8 +943,6 @@ private fun Tabs(m: AppModel, r: RoomState, members: List<Member>, modifier: Mod
 	}
 }
 
-private val VIDEO_TYPES = arrayOf("video/*", "audio/*", "application/octet-stream")
-
 @Composable
 private fun Queue(m: AppModel, r: RoomState) {
 	val client = m.client
@@ -913,16 +951,18 @@ private fun Queue(m: AppModel, r: RoomState) {
 	var busy by remember { mutableStateOf(false) }
 	val context = LocalContext.current
 	val scope = rememberCoroutineScope()
-	// The file picker, because Android's photo picker leaves out AVI, WMV and others.
-	val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(m::upload) }
-	// The progress of an upload in the background is shown as a notification.
-	val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { pickVideo.launch(VIDEO_TYPES) }
+	val upload = rememberUploader(m)
+	/** Whose buttons are shown, which one gets subtitles, and which one a start time. */
+	var more by remember { mutableStateOf<String?>(null) }
+	var subsFor by remember { mutableStateOf<String?>(null) }
+	var timing by remember { mutableStateOf<QueueItem?>(null) }
 	val pickSubs = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
 		if (uri != null) m.run {
 			val t = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readNBytesCompat(900_001) } }
 			if (t == null || t.size > 900_000) return@run m.say("That subtitle file is too large.")
 			val url = m.api.subtitles(t.decodeToString())
-			client.send("subs") { put("url", url) }
+			val id = subsFor
+			if (id == null) client.send("subs") { put("url", url) } else client.send("edit") { put("id", id); put("subs", url) }
 		}
 	}
 	val focus = LocalFocusManager.current
@@ -947,6 +987,13 @@ private fun Queue(m: AppModel, r: RoomState) {
 			busy = false
 		}
 	}
+	timing?.let { x ->
+		Ask("Start at", "For example 1:30, empty for the beginning", x.start?.takeIf { it > 0 }?.let(::clock).orEmpty(), { timing = null }) { t ->
+			val s = seconds(t)
+			if (s == null) m.say("Write a time such as 1:30.") else client.send("edit") { put("id", x.id); put("start", s) }
+			s != null
+		}
+	}
 	val list = if (r.mode == "vote") r.queue.sortedByDescending { it.votes.size } else r.queue
 	LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
 		if (client.can("add")) {
@@ -958,11 +1005,7 @@ private fun Queue(m: AppModel, r: RoomState) {
 			}
 			item("tools") {
 				Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-					if (Uploads.progress == null) GlyphTextButton(Glyph.Upload, "Upload") {
-						val ask = Build.VERSION.SDK_INT >= 33 &&
-							ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-						if (ask) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS) else pickVideo.launch(VIDEO_TYPES)
-					} else GlyphTextButton(Glyph.Close, "${Uploads.label()} · Cancel") { Uploads.cancel() }
+					GlyphTextButton(Glyph.Upload, "Upload", Uploads.job?.running != true, onClick = upload)
 					if (m.me?.account == true) OutlinedButton({
 						m.run {
 							val mine = m.api.uploads()
@@ -970,8 +1013,8 @@ private fun Queue(m: AppModel, r: RoomState) {
 							else found = mine.map { Media("file", it.url, it.name, it.thumb) }
 						}
 					}) { Text("My videos") }
-					if (r.current != null && r.current.kind !in listOf("youtube", "vimeo")) {
-						if (r.current.subs == null) GlyphTextButton(Glyph.Captions, "Subtitles") { pickSubs.launch("*/*") }
+					if (r.current != null && !r.current.embedded) {
+						if (r.current.subs == null) GlyphTextButton(Glyph.Captions, "Subtitles") { subsFor = null; pickSubs.launch("*/*") }
 						else GlyphTextButton(Glyph.Captions, "Remove subtitles") { client.send("subs") { put("url", "") } }
 					}
 				}
@@ -999,6 +1042,7 @@ private fun Queue(m: AppModel, r: RoomState) {
 						"vote" -> "Most votes plays next"
 						"loop" -> "Loops forever"
 						"repeat" -> "Repeating the current video"
+						"dj" -> "DJ: repeats until you pick another one"
 						else -> "In order"
 					},
 					Modifier.weight(1f),
@@ -1009,18 +1053,53 @@ private fun Queue(m: AppModel, r: RoomState) {
 			}
 		}
 		itemsIndexed(list, { _, x -> x.id }) { i, x ->
-			MediaRow(x, "Added by ${x.by}", Modifier.clickable(client.can("skip"), "Play now") { client.send("playNow") { put("id", x.id) } }) {
+			val note = "Added by ${x.by}" + (if ((x.start ?: 0.0) > 0) " · starts at ${clock(x.start!!)}" else "") + if (x.subs != null) " · subtitles" else ""
+			MediaRow(x, note, Modifier.clickable(client.can("skip"), "Play now") { client.send("playNow") { put("id", x.id) } }) {
 				if (r.mode == "vote") TextButton({ client.send("vote") { put("id", x.id) } }) {
 					GlyphIcon(Glyph.Up, 18, if (client.uid in x.votes) Cyan else MaterialTheme.colorScheme.onSurfaceVariant)
 					Text(" ${x.votes.size}")
-				} else if (client.can("order") && i > 0) GlyphButton(Glyph.Top, "Move to top") { client.send("move") { put("id", x.id); put("to", 0) } }
-				if (client.can("remove")) GlyphButton(Glyph.Close, "Remove") { client.send("remove") { put("id", x.id) } }
+				} else if (client.can("order") && i > 0) GlyphButton(Glyph.Top, "Play next") { client.send("move") { put("id", x.id); put("to", 0) } }
+				GlyphButton(Glyph.More, "More for ${x.title}", on = more == x.id) { more = if (more == x.id) null else x.id }
+			}
+			if (more == x.id) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
+				fun move(to: Int) = client.send("move") { put("id", x.id); put("to", to) }
+				if (client.can("skip")) OutlinedButton({ client.send("playNow") { put("id", x.id) } }) { Text("Play now") }
+				if (client.can("remove")) OutlinedButton({ client.send("remove") { put("id", x.id) } }) { Text("Remove") }
+				if (client.can("order") && r.mode != "vote") {
+					if (i > 0) OutlinedButton({ move(i - 1) }) { Text("Move up") }
+					if (i < list.lastIndex) OutlinedButton({ move(i + 1) }) { Text("Move down") }
+					if (i < list.lastIndex) OutlinedButton({ move(list.lastIndex) }) { Text("Play last") }
+				}
+				if (client.can("add")) {
+					OutlinedButton({ timing = x }) { Text("Start at…") }
+					if (!x.embedded) OutlinedButton({
+						if (x.subs != null) client.send("edit") { put("id", x.id); put("subs", "") }
+						else {
+							subsFor = x.id
+							pickSubs.launch("*/*")
+						}
+					}) { Text(if (x.subs != null) "Remove subtitles" else "Add subtitles") }
+				}
+				OutlinedButton({
+					copyLink(m, context, when (x.kind) { "youtube" -> "https://youtu.be/${x.ref}"; "vimeo" -> "https://vimeo.com/${x.ref}"; else -> x.ref })
+				}) { Text("Copy link") }
 			}
 		}
 		if (list.isEmpty() && found == null) item("empty") {
 			Dim("The queue is empty. YouTube, Google Drive, Dropbox, Archive.org and direct video links work. You can also share a video to equzex from another app.")
 		}
 	}
+}
+
+/** Asks for one line of text. */
+@Composable
+private fun Ask(title: String, label: String, first: String, close: () -> Unit, ok: (String) -> Boolean) {
+	var text by remember { mutableStateOf(first) }
+	AlertDialog(
+		close, { Button({ if (ok(text)) close() }) { Text("Save") } },
+		dismissButton = { TextButton(close) { Text("Cancel") } },
+		title = { Text(title) }, text = { Input(text, label) { text = it } },
+	)
 }
 
 /** InputStream.readNBytes only exists on newer phones. */
@@ -1044,6 +1123,8 @@ private fun ChatTab(m: AppModel) {
 	var told by remember { mutableLongStateOf(0) }
 	val typing by m.client.typing.collectAsStateWithLifecycle()
 	val may = m.client.can("chat")
+	val context = LocalContext.current
+	val time = remember { android.text.format.DateFormat.getTimeFormat(context) }
 	LaunchedEffect(lines.lastOrNull()?.id) { if (lines.isNotEmpty()) list.animateScrollToItem(lines.lastIndex) }
 	Column(Modifier.fillMaxSize().padding(12.dp), Arrangement.spacedBy(8.dp)) {
 		LazyColumn(Modifier.weight(1f), list, verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -1052,14 +1133,29 @@ private fun ChatTab(m: AppModel) {
 				else Row(verticalAlignment = Alignment.CenterVertically) {
 					Column(Modifier.weight(1f)) {
 						c.reply?.let { QuoteLine(it.name, it.text) }
+						val dim = MaterialTheme.colorScheme.onSurfaceVariant
+						val link = remember(c.text) { linkIn(c.text) }
 						Text(
 							androidx.compose.ui.text.buildAnnotatedString {
 								pushStyle(androidx.compose.ui.text.SpanStyle(if (c.uid == m.client.uid) Violet else Cyan, fontWeight = FontWeight.Bold))
 								append(c.name.orEmpty())
 								pop()
-								append("  ${c.text}")
+								append("  ")
+								if (link == null) append(c.text) else {
+									append(c.text.substringBefore(link))
+									pushLink(androidx.compose.ui.text.LinkAnnotation.Url(link, androidx.compose.ui.text.TextLinkStyles(androidx.compose.ui.text.SpanStyle(Cyan))))
+									append(link)
+									pop()
+									append(c.text.substringAfter(link))
+								}
+								pushStyle(androidx.compose.ui.text.SpanStyle(dim, 11.sp))
+								append("  ${time.format(c.at.toLong())}")
+								pop()
 							},
 						)
+						if (link != null && m.client.can("add")) TextButton({ m.run { m.add(m.api.resolve(link)) } }, contentPadding = PaddingValues(0.dp)) {
+							Text("Add to queue")
+						}
 					}
 					if (may) IconButton({ answer = c }, Modifier.size(32.dp)) {
 						Icon(Glyph.Reply.image, "Reply to ${c.name}", Modifier.size(16.dp), MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1110,6 +1206,11 @@ private fun QuoteLine(name: String, text: String) = Row(Modifier.height(Intrinsi
 private fun People(m: AppModel, members: List<Member>) {
 	val client = m.client
 	val mine = client.self?.role ?: 0
+	var naming by remember { mutableStateOf(false) }
+	if (naming) Ask("Your name", "Shown to people in your rooms", client.self?.name.orEmpty(), { naming = false }) { n ->
+		m.run { m.me = m.api.rename(n) }
+		true
+	}
 	LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
 		items(members, { it.cid }) { p ->
 			Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1120,6 +1221,7 @@ private fun People(m: AppModel, members: List<Member>) {
 				}
 				Box(Modifier.size(9.dp).background(dot, CircleShape))
 				Text(p.name + if (p.cid == client.cid) " (you)" else "", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+				if (p.cid == client.cid) GlyphButton(Glyph.Edit, "Change your name") { naming = true }
 				if (p.call != null) GlyphIcon(Glyph.Phone, 16)
 				if (client.can("settings") && p.role < mine) Choice(
 					p.role,
@@ -1138,7 +1240,11 @@ private fun People(m: AppModel, members: List<Member>) {
 	}
 }
 
-private val MODES = listOf("queue" to "In order", "vote" to "Vote for next", "loop" to "Loop the queue", "repeat" to "Repeat one")
+private val MODES = listOf("queue" to "In order", "vote" to "Vote for next", "loop" to "Loop the queue", "repeat" to "Repeat one", "dj" to "DJ: repeat until changed")
+private val SKIPS = listOf(
+	"sponsor" to "Paid sponsors", "selfpromo" to "Self-promotion", "interaction" to "“Like and subscribe”", "intro" to "Intros",
+	"outro" to "Outros and credits", "preview" to "Previews and recaps", "music_offtopic" to "Talking in music videos",
+)
 private val ACTIONS = listOf(
 	"playback" to "Play, pause and seek", "skip" to "Skip videos", "add" to "Add videos", "remove" to "Remove videos",
 	"order" to "Reorder the queue", "chat" to "Chat and react", "call" to "Join the call", "kick" to "Remove people",
@@ -1152,7 +1258,13 @@ private fun Settings(m: AppModel, r: RoomState) {
 	val may = client.can("settings")
 	val mine = client.self?.role ?: 0
 	fun set(f: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit) = client.send("settings") { putJsonObject("patch", f) }
+	var own by remember { mutableStateOf(false) }
 	Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp), Arrangement.spacedBy(10.dp)) {
+		Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+			FilterChip(!own, { own = false }, { Text("This room") })
+			FilterChip(own, { own = true }, { Text("Only for me") })
+		}
+		if (own) return@Column MySettings(m)
 		if (!may) Dim("Only moderators can change these settings.")
 		if (may) {
 			var title by remember(r.title) { mutableStateOf(r.title) }
@@ -1160,12 +1272,24 @@ private fun Settings(m: AppModel, r: RoomState) {
 				Input(title, "Room name", Modifier.weight(1f)) { title = it.take(60) }
 				if (title != r.title) Button({ set { put("title", title) } }) { Text("Save") }
 			}
+			val before = r.about.orEmpty()
+			var about by remember(before) { mutableStateOf(before) }
+			Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+				Input(about, "About this room", Modifier.weight(1f)) { about = it.take(300) }
+				if (about.trim() != before) Button({ set { put("about", about) } }) { Text("Save") }
+			}
 		}
 		Row(verticalAlignment = Alignment.CenterVertically) {
 			Text("What plays next", Modifier.weight(1f))
 			Choice(r.mode, MODES, may) { set { put("mode", it) } }
 		}
-		Toggle("Skip sponsors in YouTube videos", r.autoSkip, may) { set { put("autoSkip", it) } }
+		Toggle("Skip parts of YouTube videos", r.autoSkip, may) { set { put("autoSkip", it) } }
+		if (r.autoSkip) Column(Modifier.padding(start = 16.dp)) {
+			val on = r.skipKinds ?: DEFAULT_SKIP
+			SKIPS.forEach { (k, label) ->
+				Toggle(label, k in on, may) { yes -> set { putJsonArray("skipKinds") { (if (yes) on + k else on - k).forEach { add(it) } } } }
+			}
+		}
 		WhoCanJoin(r.visibility, may) { set { put("visibility", it) } }
 		if (r.visibility == "private" && client.can("kick")) AllowedPeople(m)
 		if (may) {

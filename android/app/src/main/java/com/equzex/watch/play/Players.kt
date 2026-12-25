@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.util.Log
 import android.view.View
@@ -31,6 +32,7 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.PlayerView
 import com.equzex.watch.net.QueueItem
 import java.util.Locale
+import kotlin.math.log10
 
 interface PlayerEvents {
 	fun ended()
@@ -59,6 +61,8 @@ interface SyncPlayer {
 	fun subtitles(url: String?)
 	/** From 0 to 1, on top of the volume of the phone. */
 	fun volume(v: Float)
+	/** Louder than the original, from 1 to 3. Does nothing for YouTube and Vimeo. */
+	fun boost(x: Float) = Unit
 	/** Picks a language by its place in the list. */
 	fun sound(i: Int) = Unit
 	fun release()
@@ -75,8 +79,8 @@ fun soundNames(sounds: List<Pair<String?, String?>>): List<String> {
 	return names
 }
 
-fun createPlayer(c: Context, item: QueueItem, origin: String, ev: PlayerEvents): SyncPlayer = when (item.kind) {
-	"youtube" -> WebPlayer(c, youtubePage(item.ref, origin), origin, ev)
+fun createPlayer(c: Context, item: QueueItem, origin: String, captions: Boolean, ev: PlayerEvents): SyncPlayer = when (item.kind) {
+	"youtube" -> WebPlayer(c, youtubePage(item.ref, origin, captions), origin, ev)
 	"vimeo" -> WebPlayer(c, vimeoPage(item.ref), origin, ev)
 	else -> NativePlayer(c, item, ev)
 }
@@ -115,6 +119,12 @@ private class NativePlayer(c: Context, private val item: QueueItem, ev: PlayerEv
 				if (all.isEmpty() && t.containsType(C.TRACK_TYPE_AUDIO)) ev.silent()
 				ev.sounds(soundNames(all.map { (g, i) -> g.getTrackFormat(i).run { language to label } }), all.indexOfFirst { (g, i) -> g.isTrackSelected(i) })
 			}
+			override fun onAudioSessionIdChanged(id: Int) {
+				// The effect belongs to one session.
+				louder?.release()
+				louder = null
+				boost(factor)
+			}
 			override fun onPlayerError(e: PlaybackException) = ev.error("This video could not be played. The link may be broken or blocked by its site.")
 		})
 		load(0)
@@ -130,6 +140,23 @@ private class NativePlayer(c: Context, private val item: QueueItem, ev: PlayerEv
 	}
 	override fun volume(v: Float) {
 		exo.volume = v
+	}
+
+	private var louder: LoudnessEnhancer? = null
+	private var factor = 1f
+	override fun boost(x: Float) {
+		factor = x
+		if (x <= 1f) {
+			louder?.release()
+			louder = null
+			return
+		}
+		// Not every phone has this effect.
+		runCatching {
+			val e = louder ?: LoudnessEnhancer(exo.audioSessionId).also { louder = it }
+			e.setTargetGain((2000 * log10(x)).toInt())
+			e.enabled = true
+		}.onFailure { Log.w("player", "not louder: ${it.message}") }
 	}
 
 	private fun load(at: Long) {
@@ -170,6 +197,8 @@ private class NativePlayer(c: Context, private val item: QueueItem, ev: PlayerEv
 		load(exo.currentPosition)
 	}
 	override fun release() {
+		louder?.release()
+		louder = null
 		view.player = null
 		exo.release()
 	}
@@ -293,12 +322,12 @@ private const val HEAD = """<!doctype html><html><head><meta name="viewport" con
 // The id was checked by the server and again here, because it becomes part of a page.
 private fun safeId(id: String) = id.filter { it.isLetterOrDigit() || it in "-_/" }
 
-private fun youtubePage(id: String, origin: String) = """$HEAD<script>
+private fun youtubePage(id: String, origin: String, captions: Boolean) = """$HEAD<script>
 var y, cmd = { play(){}, pause(){}, seek(){}, rate(){}, volume(){} };
 function onYouTubeIframeAPIReady() {
 	y = new YT.Player('p', {
 		videoId: '${safeId(id)}', width: '100%', height: '100%',
-		playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, fs: 0, origin: '${Uri.parse(origin).let { "${it.scheme}://${it.authority}" }}' },
+		playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, fs: 0,${if (captions) " cc_load_policy: 1," else ""} origin: '${Uri.parse(origin).let { "${it.scheme}://${it.authority}" }}' },
 		events: {
 			onReady() {
 				cmd = { play: () => y.playVideo(), pause: () => y.pauseVideo(), seek: s => y.seekTo(s, true), rate: r => y.setPlaybackRate(r), volume: v => y.setVolume(v * 100) };

@@ -30,6 +30,8 @@ data class Media(
 	override val title: String,
 	override val thumb: String? = null,
 	override val duration: Double? = null,
+	/** Where it begins, in seconds, for example from a link with ?t=90. */
+	val start: Double? = null,
 ) : MediaLike
 
 @Serializable
@@ -41,6 +43,7 @@ data class QueueItem(
 	override val thumb: String? = null,
 	override val duration: Double? = null,
 	val subs: String? = null,
+	val start: Double? = null,
 	val by: String = "",
 	val votes: List<String> = emptyList(),
 ) : MediaLike
@@ -75,7 +78,24 @@ data class RoomState(
 	val skipNeeded: Int,
 	/** Set while the room waits for everyone to say that they are ready. */
 	val ready: ReadyCheck? = null,
+	/** Which parts of YouTube videos are skipped. Missing on older servers. */
+	val skipKinds: List<String>? = null,
+	/** What the room is about, in the words of its owner. */
+	val about: String? = null,
 )
+
+val DEFAULT_SKIP = listOf("sponsor", "selfpromo", "interaction")
+
+/** Reads 90, 1:30 or 1:02:03 as seconds. Nothing means the beginning, null that it is no time. */
+fun seconds(text: String): Double? {
+	val t = text.trim()
+	if (t.isEmpty()) return 0.0
+	if (!t.matches(Regex("\\d{1,5}(:[0-5]?\\d){0,2}"))) return null
+	return t.split(':').fold(0.0) { a, x -> a * 60 + x.toInt() }
+}
+
+/** The first web address in a text. */
+fun linkIn(text: String): String? = Regex("https?://\\S+").find(text)?.value
 
 /** [at] is the server time (ms) at which the video starts, once the countdown runs. */
 @Serializable

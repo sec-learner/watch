@@ -12,7 +12,9 @@ import com.equzex.watch.net.ServerInfo
 import com.equzex.watch.net.clock
 import com.equzex.watch.net.newer
 import com.equzex.watch.net.inviteCode
+import com.equzex.watch.net.linkIn
 import com.equzex.watch.net.roomCode
+import com.equzex.watch.net.seconds
 import com.equzex.watch.play.Sync
 import com.equzex.watch.play.soundNames
 import org.junit.Assert.assertEquals
@@ -106,5 +108,21 @@ class LogicTest {
 		assertEquals("ok?", line.reply?.text)
 		val old = AppJson.decodeFromString<ServerInfo>("""{"search":true,"mail":false,"uploadBase":"","maxUpload":5,"chunk":5}""")
 		assertNull(old.app)
+	}
+
+	@Test fun timesAndLinks() {
+		assertEquals(90.0, seconds(" 1:30 ")!!, 0.0)
+		assertEquals(3723.0, seconds("1:02:03")!!, 0.0)
+		assertEquals(0.0, seconds("")!!, 0.0)
+		assertNull(seconds("1:99"))
+		assertNull(seconds("soon"))
+		assertEquals("https://youtu.be/x?t=3", linkIn("look https://youtu.be/x?t=3 now"))
+		assertNull(linkIn("no link"))
+	}
+
+	@Test fun notesAreAudibleAndFade() {
+		val n = notes(listOf(660.0, 880.0), 1f)
+		assert(n.max() in 10_000..32_767)
+		assert(n.takeLast(200).all { it in -1500..1500 })
 	}
 }

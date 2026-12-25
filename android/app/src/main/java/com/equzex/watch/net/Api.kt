@@ -16,6 +16,13 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -56,7 +63,12 @@ class Api(private val prefs: SharedPreferences) {
 		withContext(Dispatchers.IO) {
 			val req = Request.Builder().url(base + path).method(method, body).header("authorization", "Bearer $token").build()
 			val (code, text) = try {
-				http.newCall(req).execute().use { it.code to it.body.string() }
+				val c = http.newCall(req)
+				suspendCancellableCoroutine<Pair<Int, String>> { k ->
+					// Pausing or cancelling an upload must not wait for the end of a large chunk.
+					k.invokeOnCancellation { c.cancel() }
+					k.resumeWith(runCatching { c.execute().use { it.code to it.body.string() } })
+				}
 			} catch (_: IOException) {
 				throw ApiError(0, "Could not reach the server. Check your connection.")
 			}
@@ -121,7 +133,7 @@ class Api(private val prefs: SharedPreferences) {
 	suspend fun deleteRoom(id: String): JsonObject = call("DELETE", "/api/rooms/$id")
 	suspend fun resolve(url: String): List<Media> = call("GET", q("/api/resolve", "url", url))
 	suspend fun search(text: String): List<Media> = call("GET", q("/api/search", "q", text))
-	suspend fun segments(id: String): List<List<Double>> = call("GET", "/api/segments/$id")
+	suspend fun segments(id: String, kinds: List<String>): List<List<Double>> = call("GET", q("/api/segments/$id", "kinds", kinds.joinToString(",")))
 	suspend fun ice(): IceConfig = call("GET", "/api/ice")
 	suspend fun uploads(): List<Upload> = call("GET", "/api/uploads")
 	suspend fun deleteUpload(id: String): JsonObject = call("DELETE", "/api/uploads/$id")
@@ -129,11 +141,34 @@ class Api(private val prefs: SharedPreferences) {
 		AppJson.parseToJsonElement(raw("POST", "/api/uploads/subtitles", text.toRequestBody("text/plain; charset=utf-8".toMediaType())))
 			.jsonObject["url"]!!.jsonPrimitive.content
 
-	/** Sends a file in chunks. After a dropped connection it asks how much arrived and continues. */
-	suspend fun upload(cr: ContentResolver, uri: Uri, info: ServerInfo, progress: (Float, Boolean) -> Unit): Upload = withContext(Dispatchers.IO) {
-		val (name, size) = cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
+	/** Runs [f] until it is done, or gives null when the upload is paused before. */
+	private suspend fun <T> unless(paused: StateFlow<Boolean>, f: suspend () -> T): T? = coroutineScope {
+		val work = async { f() }
+		val watch = launch {
+			paused.first { it }
+			work.cancel()
+		}
+		try {
+			work.await()
+		} catch (e: CancellationException) {
+			ensureActive()
+			null
+		} finally {
+			watch.cancel()
+		}
+	}
+
+	/** Name and size of a file that was picked. */
+	suspend fun describe(cr: ContentResolver, uri: Uri): Pair<String, Long> = withContext(Dispatchers.IO) {
+		cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
 			if (it.moveToFirst()) it.getString(0) to it.getLong(1) else null
 		} ?: throw ApiError(0, "That file could not be opened.")
+	}
+
+	/** Sends a file in chunks. After a dropped connection or a pause it asks how much arrived and continues. */
+	suspend fun upload(
+		cr: ContentResolver, uri: Uri, name: String, size: Long, info: ServerInfo, paused: StateFlow<Boolean>, progress: (Float, Boolean) -> Unit,
+	): Upload = withContext(Dispatchers.IO) {
 		val base = info.uploadBase.ifEmpty { server }
 		val id = call<JsonObject>("POST", "/api/uploads", obj { put("name", name); put("size", size) }, base)["id"]!!.jsonPrimitive.content
 		// Lets us open the file again later, also after the app was closed. Not every app that offers files allows it.
@@ -147,11 +182,19 @@ class Api(private val prefs: SharedPreferences) {
 					if (len == 0) throw ApiError(0, "The file changed while it was being uploaded.")
 					var sent = 0
 					var failures = 0
+					suspend fun ask() = runCatching { call<JsonObject>("GET", "/api/uploads/$id", null, base)["offset"]!!.jsonPrimitive.long }
+						.onSuccess { o -> sent = (o - start).toInt().coerceIn(0, len) }
 					while (sent < len) {
 						try {
-							val r = AppJson.parseToJsonElement(
-								raw("PUT", "/api/uploads/$id?offset=${start + sent}", buf.toRequestBody(BINARY, sent, len - sent), base),
-							).jsonObject
+							val answer = unless(paused) {
+								raw("PUT", "/api/uploads/$id?offset=${start + sent}", buf.toRequestBody(BINARY, sent, len - sent), base)
+							}
+							if (answer == null) {
+								paused.first { !it }
+								ask()
+								continue
+							}
+							val r = AppJson.parseToJsonElement(answer).jsonObject
 							sent = (r["offset"]!!.jsonPrimitive.long - start).toInt()
 							failures = 0
 							progress((start + sent).toFloat() / size, false)
@@ -163,8 +206,7 @@ class Api(private val prefs: SharedPreferences) {
 						} catch (e: ApiError) {
 							if ((e.status != 0 && e.status != 409 && e.status < 500) || ++failures > 8) throw e
 							delay(min(1000L shl failures, 15_000L))
-							runCatching { call<JsonObject>("GET", "/api/uploads/$id", null, base)["offset"]!!.jsonPrimitive.long }
-								.onSuccess { o -> sent = (o - start).toInt().coerceIn(0, len) }
+							ask()
 						}
 					}
 					start += len
