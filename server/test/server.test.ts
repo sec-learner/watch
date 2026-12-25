@@ -566,8 +566,12 @@ test("a guest who signs in keeps rooms, places on lists and uploads", async () =
 	const session = findSession(g)!;
 	const { id } = await startUpload(session, { name: "half.mp4", size: 5000 });
 
-	const r = await call("POST", "/api/auth/register", g, { name: "Settled", password: "password1" });
-	const t = r.body.token as string;
+	// The tests before used up what one address may do, so this comes from another one.
+	const auth = (path: string, token: string, body: object) =>
+		app.inject({ method: "POST", url: `/api/auth/${path}`, remoteAddress: "203.0.113.9", headers: { authorization: `Bearer ${token}` }, payload: body });
+	const r = await auth("register", g, { name: "Settled", password: "password1" });
+	assert.equal(r.statusCode, 200);
+	const t = r.json().token as string;
 	assert.equal(findSession(g), null, "the guest token is used up");
 	const c = new Client(t, "claimed");
 	const w = await c.take("welcome");
@@ -577,7 +581,7 @@ test("a guest who signs in keeps rooms, places on lists and uploads", async () =
 
 	// Somebody else's guest token is needed to get at their things: an account token takes nothing.
 	const thief = await register({ name: "Thief", password: "password1" });
-	await call("POST", "/api/auth/login", t, { login: "Thief", password: "password1" });
+	assert.equal((await auth("login", t, { login: "Thief", password: "password1" })).statusCode, 200);
 	assert.equal((await call("GET", `/api/uploads/${id}`, thief)).status, 404);
 	assert.equal((await call("GET", `/api/uploads/${id}`, t)).status, 200);
 });
