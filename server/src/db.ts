@@ -61,6 +61,14 @@ const migrations = [
 		room TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
 		lines TEXT NOT NULL
 	);`,
+	// Rooms of other people that somebody wants to find again.
+	`CREATE TABLE saved_rooms (
+		uid TEXT NOT NULL,
+		room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+		at INTEGER NOT NULL,
+		PRIMARY KEY (uid, room)
+	) WITHOUT ROWID;
+	CREATE INDEX saved_rooms_room ON saved_rooms(room);`,
 ];
 
 const { user_version } = db.prepare("PRAGMA user_version").get() as { user_version: number };

@@ -8,19 +8,31 @@ import { CallBar, CallTiles, filling, MiniTiles } from "./callview.tsx";
 import { duck, hangUp, talking } from "./call.ts";
 import { createPlayer, type Player } from "./players.ts";
 import * as st from "./store.ts";
-import { clock, Field, Form, go, Icon, IconButton, oops, toast } from "./ui.tsx";
+import { clock, Field, Form, go, Icon, IconButton, oops, toast, WhoCanJoin } from "./ui.tsx";
 
 const { room, members, chat, send, can } = st;
 
 export function RoomPage(p: { id: string }) {
 	const [tab, setTab] = useState<"queue" | "chat" | "people" | "room">("queue");
 	const read = useSignal(0);
+	const invite = useRef<string | undefined>(undefined);
 	useEffect(() => {
-		st.enter(p.id);
+		const come = () => {
+			// The code sits behind the #, so it never reaches a server log or a link preview.
+			invite.current = location.hash.match(/^#i=([\w-]+)$/)?.[1];
+			// It is used up now. Whoever copies the address should not pass on a dead invite.
+			if (invite.current) history.replaceState(null, "", location.pathname);
+			st.enter(p.id, undefined, invite.current);
+		};
+		come();
+		// Somebody who waits may get an invite and open it in the same tab.
+		const late = () => location.hash.startsWith("#i=") && !room.value && come();
+		addEventListener("hashchange", late);
 		const seen = () => send({ t: "status", status: document.hidden ? "away" : "ok" });
 		document.addEventListener("visibilitychange", seen);
 		return () => {
 			document.removeEventListener("visibilitychange", seen);
+			removeEventListener("hashchange", late);
 			hangUp();
 			st.leave();
 		};
@@ -40,7 +52,7 @@ export function RoomPage(p: { id: string }) {
 		return (
 			<div class="page narrow panel">
 				<h2>This room is locked</h2>
-				<Form button="Enter" onSubmit={async f => st.enter(p.id, f.password)}>
+				<Form button="Enter" onSubmit={async f => st.enter(p.id, f.password, invite.current)}>
 					<Field label="Password">
 						<input name="password" type="password" autocomplete="off" required autofocus />
 					</Field>
@@ -52,6 +64,17 @@ export function RoomPage(p: { id: string }) {
 		return (
 			<div class="center stack">
 				<p>{stop.message}</p>
+				<button onClick={() => go("/")}>Back to home</button>
+			</div>
+		);
+	if (!r && st.waiting.value)
+		return (
+			<div class="center stack" role="status">
+				<h2>
+					<Icon name="lock" /> This room is private
+				</h2>
+				<p>You asked to come in as “{me.value?.name}”. Somebody in the room has to let you in.</p>
+				<p class="dim">Keep this page open. If nobody answers, ask them for an invite link.</p>
 				<button onClick={() => go("/")}>Back to home</button>
 			</div>
 		);
@@ -70,19 +93,16 @@ export function RoomPage(p: { id: string }) {
 		<div class="room">
 			<div class="stagecol">
 				<div class="row roomhead">
-					<h1 class="clip grow">{r.title}</h1>
+					<h1 class="clip grow">
+						{r.title} {r.visibility === "private" && <Icon name="lock" />}
+					</h1>
 					{!st.online.value && <span class="pill bad">Reconnecting…</span>}
-					<button
-						class="row"
-						onClick={async () => {
-							const url = `${location.origin}/r/${r.id}`;
-							if (navigator.share && matchMedia("(pointer: coarse)").matches) await navigator.share({ url }).catch(() => {});
-							else navigator.clipboard.writeText(url).then(() => toast("Link copied."), () => prompt("Room link", url));
-						}}
-					>
+					<SaveButton />
+					<button class="row" onClick={() => shareRoom().catch(oops)}>
 						<Icon name="link" /> Invite
 					</button>
 				</div>
+				<Knocks />
 				<Stage />
 				<div class="row wrap under">
 					<div class="row">
@@ -116,6 +136,62 @@ export function RoomPage(p: { id: string }) {
 				{tab === "people" && <People />}
 				{tab === "room" && <Settings />}
 			</aside>
+		</div>
+	);
+}
+
+/** Private rooms get a fresh link for each person, other rooms have one link for all. */
+async function shareRoom() {
+	const r = room.value!;
+	const once = r.visibility === "private" && can("kick");
+	const url = `${location.origin}/r/${r.id}${once ? `#i=${await st.newInvite()}` : ""}`;
+	if (navigator.share && matchMedia("(pointer: coarse)").matches) return navigator.share({ url }).catch(() => {});
+	await navigator.clipboard.writeText(url).then(
+		() => toast(once ? "Invite copied. It lets one person in and works for 7 days." : "Link copied."),
+		() => prompt(once ? "Invite for one person" : "Room link", url),
+	);
+}
+
+/** The owner keeps the room, everyone else puts it on their own list. */
+function SaveButton() {
+	const r = room.value!;
+	const owner = st.self.value?.role === 4;
+	if (owner === r.permanent) return null;
+	const on = st.saved.value;
+	return (
+		<button
+			class="row"
+			aria-pressed={on}
+			title={on ? "Take this room off your list" : "Only you can see your saved rooms"}
+			onClick={() =>
+				(on ? api.unsaveRoom(r.id) : api.saveRoom(r.id)).then(() => {
+					if (!owner) st.saved.value = !on;
+					toast(on ? "Removed from your list." : "Saved. You find it on the home page, only you can see it there.");
+				}, oops)
+			}
+		>
+			<Icon name="save" /> {on ? "Saved" : "Save"}
+		</button>
+	);
+}
+
+/** People in front of a private room. */
+function Knocks() {
+	const list = st.door.value?.waiting ?? [];
+	if (!list.length || !can("kick")) return null;
+	return (
+		<div class="knocks" role="alert">
+			{list.map(k => (
+				<div key={k.uid} class="row">
+					<span class="grow">
+						<b>{k.name}</b> wants to come in <small class="dim">{k.account ? "has an account" : "guest, anyone can pick this name"}</small>
+					</span>
+					<button onClick={() => send({ t: "letIn", uid: k.uid, ok: false })}>No</button>
+					<button class="primary" onClick={() => send({ t: "letIn", uid: k.uid, ok: true })}>
+						Let in
+					</button>
+				</div>
+			))}
 		</div>
 	);
 }
@@ -894,6 +970,33 @@ const ACTIONS: [Action, string][] = [
 	["settings", "Change settings and roles"],
 ];
 
+function Allowed() {
+	const d = st.door.value;
+	if (!d) return null;
+	return (
+		<div class="stack">
+			<h3>Allowed to come in</h3>
+			{!d.allowed.length && <p class="dim">Nobody yet. Press Invite to make a link for one person.</p>}
+			<ul class="list">
+				{d.allowed.map(p => (
+					<li key={p.uid} class="row person">
+						<span class="grow clip">{p.name}</span>
+						<button class="quiet" onClick={() => confirm(`Remove ${p.name}? They leave the room and have to ask again.`) && send({ t: "forget", uid: p.uid })}>
+							Remove
+						</button>
+					</li>
+				))}
+			</ul>
+			{d.invites > 0 && (
+				<div class="row">
+					<span class="grow">{d.invites === 1 ? "1 unused invite" : `${d.invites} unused invites`}</span>
+					<button onClick={() => send({ t: "cancelInvites" })}>Cancel all</button>
+				</div>
+			)}
+		</div>
+	);
+}
+
 function Settings() {
 	const r = room.value!;
 	const may = can("settings");
@@ -917,15 +1020,8 @@ function Settings() {
 			<label class="check">
 				<input type="checkbox" checked={r.autoSkip} disabled={!may} onChange={e => set({ autoSkip: e.currentTarget.checked })} /> Skip sponsors in YouTube videos
 			</label>
-			<label class="check">
-				<input
-					type="checkbox"
-					checked={r.visibility === "public"}
-					disabled={!may}
-					onChange={e => set({ visibility: e.currentTarget.checked ? "public" : "unlisted" })}
-				/>{" "}
-				Show on the home page
-			</label>
+			<WhoCanJoin value={r.visibility} disabled={!may} onChange={visibility => set({ visibility })} />
+			{r.visibility === "private" && can("kick") && <Allowed />}
 			{may && (
 				<form
 					class="row"

@@ -42,6 +42,7 @@ jobs:
       - run: npm run build
       - run: npm install --no-save playwright@1 && npx playwright install chromium
       - run: node e2e/room.mjs
+      - run: node e2e/private.mjs
 
   image:
     needs: [test, browser]

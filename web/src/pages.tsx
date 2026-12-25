@@ -1,11 +1,15 @@
 import { useEffect, useState } from "preact/hooks";
-import type { RoomSummary, Upload } from "../../shared/protocol.ts";
+import type { RoomSummary, Upload, Visibility } from "../../shared/protocol.ts";
 import { api, info, me } from "./api.ts";
-import { Field, Form, go, Icon, Link, oops, THEMES, theme, toast } from "./ui.tsx";
+import { Field, Form, go, Icon, Link, oops, THEMES, theme, toast, WhoCanJoin } from "./ui.tsx";
 
-const roomId = (s: string) => (s.trim().match(/\/r\/([\w-]+)/)?.[1] ?? s.trim()).toLowerCase();
+/** The path of a room, from a link or a code. Keeps the invite of a private room. */
+const roomPath = (s: string) => {
+	const [, id, invite = ""] = s.trim().match(/\/r\/([\w-]+)(#i=[\w-]+)?/) ?? [, s.trim()];
+	return id && `/r/${encodeURIComponent(id.toLowerCase())}${invite}`;
+};
 
-function RoomCard(p: { r: RoomSummary; onDelete?: () => void }) {
+function RoomCard(p: { r: RoomSummary; onDelete?: () => void; remove?: string }) {
 	const { r } = p;
 	return (
 		<div class="roomcard">
@@ -13,15 +17,15 @@ function RoomCard(p: { r: RoomSummary; onDelete?: () => void }) {
 				<div class="thumb">{r.thumb && <img src={r.thumb} alt="" loading="lazy" />}</div>
 				<div class="grow">
 					<b>
-						{r.title} {r.locked && <Icon name="lock" />}
+						{r.title} {(r.locked || r.private) && <Icon name="lock" />}
 					</b>
-					<small>{r.playing ?? (r.locked ? "Private" : "Nothing playing")}</small>
+					<small>{r.playing ?? (r.locked ? "Has a password" : "Nothing playing")}</small>
 					<small>{r.users === 1 ? "1 person" : `${r.users} people`}</small>
 				</div>
 			</Link>
 			{p.onDelete && (
 				<button class="quiet" onClick={p.onDelete}>
-					Delete
+					{p.remove ?? "Delete"}
 				</button>
 			)}
 		</div>
@@ -31,10 +35,13 @@ function RoomCard(p: { r: RoomSummary; onDelete?: () => void }) {
 export function HomePage() {
 	const [rooms, setRooms] = useState<RoomSummary[]>([]);
 	const [mine, setMine] = useState<RoomSummary[]>([]);
+	const [saved, setSaved] = useState<RoomSummary[]>([]);
 	const [permanent, setPermanent] = useState(false);
+	const [visibility, setVisibility] = useState<Visibility>("unlisted");
 	const account = me.value?.account;
 	const load = () => {
 		api.rooms().then(setRooms, () => {});
+		api.savedRooms().then(setSaved, () => {});
 		if (account) api.myRooms().then(setMine, () => {});
 	};
 	useEffect(() => {
@@ -56,8 +63,8 @@ export function HomePage() {
 						class="row"
 						onSubmit={e => {
 							e.preventDefault();
-							const id = roomId(String(new FormData(e.currentTarget).get("room")));
-							if (id) go(`/r/${id}`);
+							const path = roomPath(String(new FormData(e.currentTarget).get("room")));
+							if (path) go(path);
 						}}
 					>
 						<input name="room" placeholder="Room link or code" aria-label="Room link or code" />
@@ -71,7 +78,7 @@ export function HomePage() {
 				<Form
 					button="Create room"
 					onSubmit={async f => {
-						const r = await api.createRoom({ ...f, permanent, visibility: f.public ? "public" : "unlisted" });
+						const r = await api.createRoom({ ...f, permanent, visibility });
 						go(`/r/${r.id}`);
 					}}
 				>
@@ -84,9 +91,7 @@ export function HomePage() {
 					<Field label="Password">
 						<input name="password" type="password" autocomplete="new-password" placeholder="None" />
 					</Field>
-					<label class="check">
-						<input type="checkbox" name="public" /> Show on the home page
-					</label>
+					<WhoCanJoin value={visibility} onChange={setVisibility} />
 					<label class="check">
 						<input
 							type="checkbox"
@@ -113,6 +118,17 @@ export function HomePage() {
 					</div>
 				</section>
 			)}
+			{saved.length > 0 && (
+				<section>
+					<h2>Saved rooms</h2>
+					<p class="dim">Only you can see this list.</p>
+					<div class="cards">
+						{saved.map(r => (
+							<RoomCard key={r.id} r={r} remove="Remove" onDelete={() => api.unsaveRoom(r.id).then(load, oops)} />
+						))}
+					</div>
+				</section>
+			)}
 			<section>
 				<h2>Open now</h2>
 				{rooms.length ? (
@@ -122,7 +138,7 @@ export function HomePage() {
 						))}
 					</div>
 				) : (
-					<p class="dim">No public rooms right now. Start one and turn on “Show on the home page”.</p>
+					<p class="dim">No public rooms right now. Start one with options and choose “Public”.</p>
 				)}
 			</section>
 		</div>

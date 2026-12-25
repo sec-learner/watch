@@ -1,6 +1,7 @@
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
+import type { Visibility } from "../../shared/protocol.ts";
 
 // ---- routing ----
 export const route = signal(location.pathname);
@@ -81,6 +82,7 @@ const PATHS = {
 	link: "M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1",
 	upload: "M12 16V4M7 9l5-5 5 5M4 16v4h16v-4",
 	lock: "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3",
+	save: "M6 4h12v16l-6-4-6 4z",
 	cc: "M3 5h18v14H3zM10.5 10.5a2 2 0 1 0 0 3M17 10.5a2 2 0 1 0 0 3",
 	send: "M4 12l16-8-5 16-4-7z",
 	plus: "M12 5v14M5 12h14",
@@ -123,6 +125,23 @@ export const Field = (p: { label: string; hint?: string; children: ComponentChil
 		{p.children}
 		{p.hint && <small>{p.hint}</small>}
 	</label>
+);
+
+const WHO: Record<Visibility, [string, string]> = {
+	private: ["Private: only people you let in", "Each invite link lets one person in. Anyone else has to ask first."],
+	unlisted: ["Anyone with the link", "Not shown anywhere, but whoever gets the link can come in. Short custom links can be guessed."],
+	public: ["Public", "Shown on the home page to everyone, with the video that is playing."],
+};
+export const WhoCanJoin = (p: { value: Visibility; disabled?: boolean; onChange: (v: Visibility) => void }) => (
+	<Field label="Who can join" hint={WHO[p.value][1]}>
+		<select value={p.value} disabled={p.disabled} onChange={e => p.onChange(e.currentTarget.value as Visibility)}>
+			{Object.entries(WHO).map(([v, [label]]) => (
+				<option key={v} value={v}>
+					{label}
+				</option>
+			))}
+		</select>
+	</Field>
 );
 
 /** A form that blocks double submits and shows errors as a toast. */

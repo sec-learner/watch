@@ -40,7 +40,8 @@ export interface QueueItem extends Media {
 }
 
 export type QueueMode = "queue" | "vote" | "loop" | "repeat";
-export type Visibility = "public" | "unlisted";
+/** `private`: only people who were let in, or who have an invite that nobody used yet. */
+export type Visibility = "public" | "unlisted" | "private";
 
 export interface Playback {
 	playing: boolean;
@@ -120,7 +121,8 @@ export interface SettingsPatch {
 }
 
 export type ClientMsg =
-	| { t: "hello"; token: string; room: string; password?: string }
+	/** `knock`: this client can wait in front of a private room. `invite`: a code from an invite link. */
+	| { t: "hello"; token: string; room: string; password?: string; knock?: boolean; invite?: string }
 	| { t: "ping"; c: number }
 	| { t: "play" }
 	| { t: "pause" }
@@ -148,6 +150,13 @@ export type ClientMsg =
 	| { t: "settings"; patch: SettingsPatch }
 	| { t: "role"; uid: string; role: Role }
 	| { t: "kick"; cid: string }
+	/** Private rooms: answers somebody who waits. */
+	| { t: "letIn"; uid: string; ok: boolean }
+	/** Private rooms: takes somebody off the list. */
+	| { t: "forget"; uid: string }
+	/** Asks for an invite that works for one person. */
+	| { t: "invite" }
+	| { t: "cancelInvites" }
 	| { t: "callJoin"; state: CallState }
 	| { t: "callState"; state: CallState }
 	| { t: "callLeave" }
@@ -162,7 +171,14 @@ export type ServerMsg =
 			room: RoomState;
 			members: Member[];
 			chat: ChatLine[];
+			/** Whether this room is in the personal list of saved rooms. */
+			saved: boolean;
 	  }
+	/** The room is private and somebody inside has to say yes. */
+	| { t: "waiting" }
+	/** Only sent to people who may let others in. */
+	| ({ t: "door" } & Door)
+	| { t: "invite"; code: string }
 	| { t: "pong"; c: number; now: number }
 	| { t: "room"; room: RoomState }
 	| { t: "members"; members: Member[] }
@@ -173,6 +189,13 @@ export type ServerMsg =
 	| { t: "callPeers"; peers: string[] }
 	| { t: "signal"; from: string; data: unknown }
 	| { t: "error"; code: ErrorCode; message: string };
+
+export interface Door {
+	waiting: { uid: string; name: string; account: boolean }[];
+	allowed: { uid: string; name: string }[];
+	/** Invites that nobody has used yet. */
+	invites: number;
+}
 
 export type ErrorCode =
 	| "auth"
@@ -206,6 +229,7 @@ export interface RoomSummary {
 	users: number;
 	playing: string | null;
 	thumb?: string;
+	private?: boolean;
 }
 
 export interface Upload {

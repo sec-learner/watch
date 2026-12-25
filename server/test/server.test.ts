@@ -14,7 +14,9 @@ process.env.TURN_URLS = "turn:turn.test:3478";
 process.env.TURN_SECRET = "s3cret";
 const { buildApp } = await import("../src/app.ts");
 const { canConvert } = await import("../src/convert.ts");
-const { findSession } = await import("../src/auth.ts");
+const { findSession, newGuest, register } = await import("../src/auth.ts");
+const { createRoom } = await import("../src/hub.ts");
+const { blankRoom } = await import("../src/room.ts");
 // Called directly where a test needs more uploads than the rate limit allows one address.
 const { start: startUpload } = await import("../src/uploads.ts");
 const noFfmpeg = (await canConvert) ? false : "ffmpeg is not installed";
@@ -38,8 +40,8 @@ class Client {
 	ws = new WebSocket(`${base.replace("http", "ws")}/ws`);
 	seen: ServerMsg[] = [];
 	private waiting: (() => void)[] = [];
-	constructor(token: string, room: string, password?: string) {
-		this.ws.on("open", () => this.send({ t: "hello", token, room, password }));
+	constructor(token: string, room: string, password?: string, extra: { knock?: boolean; invite?: string } = {}) {
+		this.ws.on("open", () => this.send({ t: "hello", token, room, password, ...extra }));
 		this.ws.on("message", m => {
 			this.seen.push(JSON.parse(String(m)));
 			for (const w of this.waiting.splice(0)) w();
@@ -426,4 +428,130 @@ test("several languages and a picture", { skip: noFfmpeg, timeout: 120_000 }, as
 	fs.rmSync(path.join(media, `${id}.jpg`));
 	await missingThumbs();
 	assert.ok(fs.existsSync(path.join(media, `${id}.jpg`)));
+});
+
+// Made directly, because one address may only create a few guests per minute.
+const uidOf = async (t: string) => (await call("GET", "/api/me", t)).body.uid as string;
+
+test("private rooms: nobody gets in without a yes", async () => {
+	const t = newGuest("Owner");
+	const id = await newRoom(t, { visibility: "private", title: "Family" });
+	const own = new Client(t, id);
+	const w = await own.take("welcome");
+	assert.ok(!/"(allowed|invites)"/.test(JSON.stringify(w)), "the list is not part of the room state");
+	assert.ok(!(await call("GET", "/api/rooms")).body.some((r: any) => r.id === id));
+
+	// An old app that cannot wait gets a clear answer, and nothing about the room.
+	const old = await new Client(newGuest("Old"), id).take("error");
+	assert.equal(old.code, "kicked");
+	assert.ok(!old.message.includes("Family"));
+
+	const tb = newGuest("Bina");
+	const ub = await uidOf(tb);
+	const b = new Client(tb, id, undefined, { knock: true });
+	await b.take("waiting");
+	assert.ok(!JSON.stringify(b.seen).includes("Family"));
+	const door = await own.take("door", m => m.waiting.length === 1);
+	assert.deepEqual(door.waiting, [{ uid: ub, name: "Bina", account: false }]);
+	// Talking from outside does nothing, not even letting oneself in.
+	b.send({ t: "letIn", uid: ub, ok: true });
+	b.send({ t: "chat", text: "let me in" });
+	own.send({ t: "letIn", uid: ub, ok: true });
+	const wb = await b.take("welcome");
+	assert.ok(!wb.chat.some(c => c.text === "let me in"));
+	assert.ok(!b.seen.some(m => m.t === "door"), "guests do not see the list");
+	b.send({ t: "invite" });
+	assert.equal((await b.take("error")).code, "forbidden");
+	b.send({ t: "letIn", uid: "x", ok: true });
+	assert.equal((await b.take("error")).code, "forbidden");
+	// Coming back needs no second yes.
+	b.ws.close();
+	const again = new Client(tb, id, undefined, { knock: true });
+	await again.take("welcome");
+
+	const no = new Client(newGuest("Eve"), id, undefined, { knock: true });
+	const eve = (await own.take("door", m => m.waiting.some(x => x.name === "Eve"))).waiting[0].uid;
+	own.send({ t: "letIn", uid: eve, ok: false });
+	assert.equal((await no.take("error")).message, "You were not let in.");
+
+	// Off the list means out, at once, and also the next time.
+	own.send({ t: "forget", uid: ub });
+	assert.equal((await again.take("error")).code, "kicked");
+	await new Client(tb, id, undefined, { knock: true }).take("waiting");
+	own.ws.close();
+});
+
+test("invites work for one person", async () => {
+	const t = newGuest("Owner");
+	const id = await newRoom(t, { visibility: "private" });
+	const own = new Client(t, id);
+	await own.take("welcome");
+	own.send({ t: "invite" });
+	const { code } = await own.take("invite");
+	assert.ok(code.length >= 20);
+	const tb = newGuest("Bina");
+	await new Client(tb, id, undefined, { invite: code }).take("welcome");
+	// Bina opens the same link again: fine. Somebody else with it has to knock.
+	await new Client(tb, id, undefined, { knock: true, invite: code }).take("welcome");
+	await new Client(newGuest("Eve"), id, undefined, { knock: true, invite: code }).take("waiting");
+	await new Client(newGuest("Eve2"), id, undefined, { knock: true, invite: "x".repeat(22) }).take("waiting");
+	own.send({ t: "invite" });
+	const second = (await own.take("invite")).code;
+	own.send({ t: "cancelInvites" });
+	await own.take("door", m => m.invites === 0 && m.allowed.length === 1);
+	await new Client(newGuest("Late"), id, undefined, { knock: true, invite: second }).take("waiting");
+	own.ws.close();
+});
+
+test("closing the door keeps those inside, opening it lets everyone in", async () => {
+	const t = newGuest("Owner");
+	const id = await newRoom(t, { password: "open" });
+	const own = new Client(t, id);
+	await own.take("welcome");
+	const tb = newGuest("Bina");
+	const b = new Client(tb, id, "open");
+	await b.take("welcome");
+	own.send({ t: "settings", patch: { visibility: "private" } });
+	await own.take("door", m => m.allowed.some(x => x.name === "Bina"));
+	b.ws.close();
+	await new Client(tb, id, "open", { knock: true }).take("welcome");
+	// Being let in does not replace the password.
+	const c = new Client(newGuest("Chad"), id, undefined, { knock: true });
+	await c.take("waiting");
+	own.send({ t: "settings", patch: { visibility: "unlisted" } });
+	assert.equal((await c.take("error")).code, "password");
+	own.ws.close();
+});
+
+test("saved rooms belong to one person", async () => {
+	const t = await register({ name: "Keeper", password: "password1" });
+	const id = "sundays";
+	createRoom(blankRoom(id, await uidOf(t), "Sundays", "unlisted", false));
+	const own = new Client(t, id);
+	await own.take("welcome");
+	const tb = newGuest("Bina");
+	const save = (tok: string) => call("PUT", `/api/rooms/${id}/saved`, tok);
+	const list = async (tok: string) => (await call("GET", "/api/rooms/saved", tok)).body.map((r: any) => r.title);
+	assert.equal((await save(tb)).status, 404, "not from outside");
+	const b = new Client(tb, id);
+	assert.equal((await b.take("welcome")).saved, false);
+	assert.equal((await save(tb)).status, 400, "a temporary room");
+	assert.equal((await save(t)).status, 200);
+	assert.equal((await own.take("room", m => m.room.permanent)).room.permanent, true);
+	assert.deepEqual((await call("GET", "/api/rooms/mine", t)).body.map((r: any) => r.title), ["Sundays"]);
+	assert.equal((await save(tb)).status, 200);
+	assert.deepEqual(await list(tb), ["Sundays"]);
+	assert.deepEqual(await list(t), []);
+	assert.deepEqual(await list(newGuest("Eve")), []);
+	assert.equal((await call("GET", "/api/rooms/saved")).status, 401);
+	// Whoever may not enter any more does not see what is playing there.
+	own.send({ t: "settings", patch: { visibility: "private" } });
+	const ub = await uidOf(tb);
+	await own.take("door", m => m.allowed.some(x => x.uid === ub));
+	assert.deepEqual(await list(tb), ["Sundays"]);
+	own.send({ t: "forget", uid: ub });
+	await b.take("error");
+	assert.deepEqual(await list(tb), []);
+	await call("DELETE", `/api/rooms/${id}`, t);
+	own.ws.close();
 });

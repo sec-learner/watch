@@ -13,7 +13,7 @@ import * as hub from "./hub.ts";
 import { limit } from "./limits.ts";
 import { sendReset } from "./mail.ts";
 import * as media from "./media.ts";
-import { blankRoom } from "./room.ts";
+import { blankRoom, VISIBILITIES } from "./room.ts";
 import { newestApp } from "./release.ts";
 import * as uploads from "./uploads.ts";
 
@@ -174,15 +174,24 @@ export async function buildApp(): Promise<FastifyInstance> {
 		const b = body(req);
 		const permanent = b.permanent === true;
 		if (permanent && !s.user_id) throw new HttpError(401, "Sign in to create a permanent room.");
-		if (permanent && hub.roomsOf(s.uid).length >= 20) throw new HttpError(400, "You already have 20 rooms.");
+		if (permanent && hub.roomsOf(s.uid).length >= hub.MAX_OWN) throw new HttpError(400, `You already have ${hub.MAX_OWN} rooms.`);
 		const id = auth.cleanText(b.id, 32).toLowerCase() || crypto.randomBytes(5).toString("hex");
 		if (!/^[a-z0-9][a-z0-9_-]{2,31}$/.test(id))
 			throw new HttpError(400, "Room links use 3 to 32 letters, numbers, - or _.");
 		const title = auth.cleanText(b.title, 60) || `${s.name}'s room`;
-		const room = blankRoom(id, s.uid, title, b.visibility === "public" ? "public" : "unlisted", permanent);
+		const room = blankRoom(id, s.uid, title, VISIBILITIES.find(v => v === b.visibility) ?? "unlisted", permanent);
 		if (typeof b.password === "string" && b.password) room.pass = await auth.hashRoomPassword(b.password.slice(0, 200));
 		hub.createRoom(room);
 		return { id };
+	});
+	app.get("/api/rooms/saved", async req => hub.savedRooms(who(req).uid));
+	app.put("/api/rooms/:id/saved", async req => {
+		hub.saveRoom((req.params as { id: string }).id, who(req));
+		return {};
+	});
+	app.delete("/api/rooms/:id/saved", async req => {
+		hub.unsaveRoom((req.params as { id: string }).id, who(req).uid);
+		return {};
 	});
 	app.delete("/api/rooms/:id", async req => {
 		hub.deleteRoom((req.params as { id: string }).id, who(req).uid);
@@ -287,6 +296,8 @@ export async function buildApp(): Promise<FastifyInstance> {
 		app.setNotFoundHandler((req, reply) => {
 			if (req.method !== "GET" || /^\/(api|media|assets)\//.test(req.url))
 				return reply.code(404).send({ error: "Not found." });
+			// A room link that ends up on some page must not end up in search results.
+			if (req.url.startsWith("/r/")) reply.header("x-robots-tag", "noindex, nofollow");
 			return reply.header("cache-control", "no-cache").type("text/html").send(index);
 		});
 	}

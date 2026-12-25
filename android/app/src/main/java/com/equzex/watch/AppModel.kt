@@ -18,6 +18,7 @@ import com.equzex.watch.net.Me
 import com.equzex.watch.net.Media
 import com.equzex.watch.net.RoomClient
 import com.equzex.watch.net.ServerInfo
+import com.equzex.watch.net.inviteCode
 import com.equzex.watch.net.newer
 import com.equzex.watch.net.roomCode
 import com.equzex.watch.upload.Uploads
@@ -122,14 +123,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 	fun openAccount() {
 		screen = Screen.Account
 	}
-	fun openRoom(id: String) {
+	fun openRoom(id: String, invite: String? = null) {
 		val s = screen
 		if (s is Screen.Room) {
-			if (s.id == id) return
+			// Somebody who waits may get an invite for the same room.
+			if (s.id == id && (invite == null || client.room.value != null)) return
 			quitRoom()
 		}
 		screen = Screen.Room(id)
-		client.enter(id)
+		client.enter(id, invite = invite)
 	}
 	fun home() {
 		if (screen is Screen.Room) quitRoom()
@@ -141,7 +143,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 	}
 
 	fun openLink(uri: Uri) {
-		roomCode(uri.toString())?.let(::openRoom)
+		openRoom(roomCode(uri.toString()) ?: return, inviteCode(uri.toString()))
 	}
 
 	/** Text shared from YouTube, a browser and so on. Takes the first link out of it. */

@@ -113,6 +113,7 @@ enum class Glyph(path: String) {
 	Link("M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"),
 	Upload("M12 16V4M7 9l5-5 5 5M4 16v4h16v-4"),
 	Lock("M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3"),
+	Save("M6 4h12v16l-6-4-6 4z"),
 	Captions("M3 5h18v14H3zM10.5 10.5a2 2 0 1 0 0 3M17 10.5a2 2 0 1 0 0 3"),
 	Send("M4 12l16-8-5 16-4-7z"),
 	Plus("M12 5v14M5 12h14"),
@@ -189,6 +190,21 @@ fun <T> Choice(value: T, options: List<Pair<T, String>>, enabled: Boolean = true
 			}
 		}
 	}
+}
+
+private val WHO_JOINS = listOf(
+	"private" to "Private" to "Only people you let in. Each invite link lets one person in, anyone else has to ask first.",
+	"unlisted" to "Anyone with the link" to "Not shown anywhere, but whoever gets the link can come in. Short custom links can be guessed.",
+	"public" to "Public" to "Shown on the home page to everyone, with the video that is playing.",
+)
+
+@Composable
+fun WhoCanJoin(value: String, enabled: Boolean = true, onPick: (String) -> Unit) = Column {
+	Row(verticalAlignment = Alignment.CenterVertically) {
+		Text("Who can join", Modifier.weight(1f))
+		Choice(value, WHO_JOINS.map { it.first }, enabled, onPick)
+	}
+	Dim(WHO_JOINS.find { it.first.first == value }?.second.orEmpty())
 }
 
 @Composable

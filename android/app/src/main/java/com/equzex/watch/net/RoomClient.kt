@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.double
@@ -46,6 +47,13 @@ class RoomClient(private val api: Api, private val scope: CoroutineScope) {
 	val online = MutableStateFlow(false)
 	val closed = MutableStateFlow<Closed?>(null)
 	val floats = MutableStateFlow<List<Floating>>(emptyList())
+	/** The room is private and somebody inside has to let us in. */
+	val waiting = MutableStateFlow(false)
+	/** Only there for people who may let others in. */
+	val door = MutableStateFlow<Door?>(null)
+	/** Whether this room is on our own list of saved rooms. */
+	val saved = MutableStateFlow(false)
+	private var gotInvite: ((String) -> Unit)? = null
 	val notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
 	var onCall: ((CallEvent) -> Unit)? = null
 	var cid = ""
@@ -66,6 +74,7 @@ class RoomClient(private val api: Api, private val scope: CoroutineScope) {
 
 	private var target: Pair<String, String?>? = null
 	val password: String? get() = target?.second
+	private var invite: String? = null
 	private var ws: WebSocket? = null
 	private var retry: Job? = null
 	private var pinger: Job? = null
@@ -76,10 +85,20 @@ class RoomClient(private val api: Api, private val scope: CoroutineScope) {
 		ws?.send(buildJsonObject { put("t", type); f() }.toString())
 	}
 
-	fun enter(id: String, password: String? = null) {
+	fun enter(id: String, password: String? = null, invite: String? = null) {
 		leave()
 		target = id to password
+		this.invite = invite
 		open()
+	}
+
+	/** Enters with the invite this room was opened with, now also with a password. */
+	fun unlock(id: String, password: String) = enter(id, password, invite)
+
+	/** Makes an invite that works for one person. */
+	fun newInvite(done: (String) -> Unit) {
+		gotInvite = done
+		send("invite")
 	}
 
 	fun leave() {
@@ -95,6 +114,10 @@ class RoomClient(private val api: Api, private val scope: CoroutineScope) {
 		chat.value = emptyList()
 		typing.value = emptyMap()
 		closed.value = null
+		waiting.value = false
+		door.value = null
+		saved.value = false
+		gotInvite = null
 	}
 
 	/** Called when the app returns to the front: do not sit out a long retry delay. */
@@ -117,7 +140,9 @@ class RoomClient(private val api: Api, private val scope: CoroutineScope) {
 					send("hello") {
 						put("token", api.token)
 						put("room", id)
+						put("knock", true)
 						if (password != null) put("password", password)
+						invite?.let { put("invite", it) }
 					}
 				}
 			}
@@ -169,6 +194,8 @@ class RoomClient(private val api: Api, private val scope: CoroutineScope) {
 				members.value = m.field("members")
 				chat.value = m.field("chat")
 				room.value = m.field("room")
+				saved.value = m["saved"]?.jsonPrimitive?.booleanOrNull == true
+				waiting.value = false
 				online.value = true
 				pinger?.cancel()
 				pinger = scope.launch {
@@ -210,6 +237,15 @@ class RoomClient(private val api: Api, private val scope: CoroutineScope) {
 					floats.update { l -> l.filter { it.id != f.id } }
 				}
 			}
+			"waiting" -> {
+				tries = 0
+				waiting.value = true
+			}
+			"door" -> door.value = AppJson.decodeFromJsonElement(m)
+			"invite" -> {
+				gotInvite?.invoke(m.text("code"))
+				gotInvite = null
+			}
 			"callPeers" -> onCall?.invoke(CallEvent.Peers(m.field("peers")))
 			"signal" -> (m["data"] as? JsonObject)?.let { onCall?.invoke(CallEvent.Signal(m.text("from"), it)) }
 			"error" -> failed(m.text("code"), m.text("message"))
@@ -232,7 +268,7 @@ class RoomClient(private val api: Api, private val scope: CoroutineScope) {
 		val (id, password) = target ?: return
 		if (code == "auth") scope.launch {
 			// Expired guest: get a new identity and come back.
-			runCatching { api.ensureSession() }.onSuccess { if (target?.first == id) enter(id, password) }
+			runCatching { api.ensureSession() }.onSuccess { if (target?.first == id) enter(id, password, invite) }
 		}
 	}
 

@@ -57,6 +57,7 @@ import com.equzex.watch.R
 import com.equzex.watch.Screen
 import com.equzex.watch.net.RoomSummary
 import com.equzex.watch.net.Upload
+import com.equzex.watch.net.inviteCode
 import com.equzex.watch.net.roomCode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -110,6 +111,7 @@ private fun Top(title: String, back: (() -> Unit)?, end: @Composable () -> Unit 
 private fun Home(m: AppModel) {
 	var rooms by remember { mutableStateOf(emptyList<RoomSummary>()) }
 	var mine by remember { mutableStateOf(emptyList<RoomSummary>()) }
+	var saved by remember { mutableStateOf(emptyList<RoomSummary>()) }
 	var code by remember { mutableStateOf("") }
 	var options by remember { mutableStateOf(false) }
 	var deleting by remember { mutableStateOf<RoomSummary?>(null) }
@@ -120,6 +122,7 @@ private fun Home(m: AppModel) {
 		life.repeatOnLifecycle(Lifecycle.State.STARTED) {
 			while (true) {
 				runCatching { m.api.rooms() }.onSuccess { rooms = it }
+				runCatching { m.api.savedRooms() }.onSuccess { saved = it }
 				if (account) runCatching { m.api.myRooms() }.onSuccess { mine = it } else mine = emptyList()
 				delay(15_000)
 			}
@@ -154,12 +157,18 @@ private fun Home(m: AppModel) {
 			item {
 				Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
 					Input(code, "Room link or code", Modifier.weight(1f)) { code = it }
-					OutlinedButton({ roomCode(code)?.let(m::openRoom) ?: m.say("That is not a room link.") }) { Text("Join") }
+					OutlinedButton({ roomCode(code)?.let { m.openRoom(it, inviteCode(code)) } ?: m.say("That is not a room link.") }) { Text("Join") }
 				}
 			}
 			if (mine.isNotEmpty()) {
 				item { Heading("Your rooms") }
-				items(mine, { "m" + it.id }) { r -> RoomCard(r, { m.openRoom(r.id) }) { deleting = r } }
+				items(mine, { "m" + it.id }) { r -> RoomCard(r, { m.openRoom(r.id) }, delete = { deleting = r }) }
+			}
+			if (saved.isNotEmpty()) {
+				item { Heading("Saved rooms"); Dim("Only you can see this list.") }
+				items(saved, { "s" + it.id }) { r ->
+					RoomCard(r, { m.openRoom(r.id) }, "Remove from the list") { m.run { m.api.unsaveRoom(r.id); round++ } }
+				}
 			}
 			item { Heading("Open now") }
 			if (rooms.isEmpty()) item { Dim("No public rooms right now.") }
@@ -178,18 +187,18 @@ private fun Home(m: AppModel) {
 }
 
 @Composable
-private fun RoomCard(r: RoomSummary, open: () -> Unit, delete: (() -> Unit)? = null) = Panel {
+private fun RoomCard(r: RoomSummary, open: () -> Unit, label: String = "Delete", delete: (() -> Unit)? = null) = Panel {
 	Row(Modifier.clickable(onClick = open), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
 		Thumb(r.thumb, null, Modifier.size(96.dp, 54.dp))
 		Column(Modifier.weight(1f)) {
 			Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
 				Text(r.title, Modifier.weight(1f, false), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-				if (r.locked) GlyphIcon(Glyph.Lock, 15)
+				if (r.locked || r.private) GlyphIcon(Glyph.Lock, 15)
 			}
-			Dim(r.playing ?: if (r.locked) "Private" else "Nothing playing")
+			Dim(r.playing ?: if (r.locked) "Has a password" else "Nothing playing")
 			Dim(if (r.users == 1) "1 person" else "${r.users} people")
 		}
-		if (delete != null) GlyphButton(Glyph.Close, "Delete", onClick = delete)
+		if (delete != null) GlyphButton(Glyph.Close, label, onClick = delete)
 	}
 }
 
@@ -198,7 +207,7 @@ private fun RoomOptions(m: AppModel, account: Boolean, close: () -> Unit) {
 	var title by remember { mutableStateOf("") }
 	var id by remember { mutableStateOf("") }
 	var password by remember { mutableStateOf("") }
-	var public by remember { mutableStateOf(false) }
+	var visibility by remember { mutableStateOf("unlisted") }
 	var keep by remember { mutableStateOf(false) }
 	AlertDialog(
 		close,
@@ -210,7 +219,7 @@ private fun RoomOptions(m: AppModel, account: Boolean, close: () -> Unit) {
 						put("id", id.trim())
 						put("password", password)
 						put("permanent", keep)
-						put("visibility", if (public) "public" else "unlisted")
+						put("visibility", visibility)
 					}
 					close()
 					m.openRoom(made)
@@ -224,7 +233,7 @@ private fun RoomOptions(m: AppModel, account: Boolean, close: () -> Unit) {
 				Input(title, "Name") { title = it }
 				Input(id, "Custom link (optional)") { id = it }
 				Input(password, "Password (optional)", secret = true) { password = it }
-				Toggle("Show on the home page", public) { public = it }
+				WhoCanJoin(visibility) { visibility = it }
 				Toggle(if (account) "Keep this room" else "Keep this room (needs an account)", keep, account) { keep = it }
 			}
 		},

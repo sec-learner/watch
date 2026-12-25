@@ -135,6 +135,7 @@ fun RoomScreen(m: AppModel, id: String) {
 	val closed by m.client.closed.collectAsStateWithLifecycle()
 	val room by m.client.room.collectAsStateWithLifecycle()
 	val members by m.client.members.collectAsStateWithLifecycle()
+	val waiting by m.client.waiting.collectAsStateWithLifecycle()
 	val c = closed
 	val r = room
 	when {
@@ -143,12 +144,19 @@ fun RoomScreen(m: AppModel, id: String) {
 			Heading("This room is locked")
 			if (c.message != "This room needs a password.") Text(c.message, color = MaterialTheme.colorScheme.error)
 			Input(pw, "Password", secret = true) { pw = it }
-			Button({ m.client.enter(id, pw) }) { Text("Enter") }
+			Button({ m.client.unlock(id, pw) }) { Text("Enter") }
 			TextButton({ m.home() }) { Text("Back to home") }
 		}
 		c != null -> Middle {
 			Text(c.message)
 			Button({ m.home() }) { Text("Back to home") }
+		}
+		r == null && waiting -> Middle {
+			GlyphIcon(Glyph.Lock, 36)
+			Heading("This room is private")
+			Text("You asked to come in as “${m.me?.name.orEmpty()}”. Somebody in the room has to let you in.", textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+			Dim("Keep the app open. If nobody answers, ask them for an invite link.")
+			TextButton({ m.home() }) { Text("Back to home") }
 		}
 		r == null -> Middle { CircularProgressIndicator() }
 		else -> InRoom(m, r, members)
@@ -202,11 +210,17 @@ private fun InRoom(m: AppModel, r: RoomState, members: List<Member>) {
 				maxLines = 1, overflow = TextOverflow.Ellipsis,
 			)
 			if (!online) Dim("Reconnecting…", Modifier.padding(end = 6.dp))
+			SaveButton(m, r, members)
 			GlyphButton(Glyph.Link, "Invite") {
-				val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "${m.api.server}/r/${r.id}")
-				activity.startActivity(Intent.createChooser(send, "Invite"))
+				fun share(end: String, title: String) = activity.startActivity(
+					Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "${m.api.server}/r/${r.id}$end"), title),
+				)
+				// Private rooms get a fresh link for each person, other rooms have one link for all.
+				if (r.visibility == "private" && m.client.can("kick")) m.client.newInvite { share("#i=$it", "Invite for one person") }
+				else share("", "Invite")
 			}
 		}
+		if (!full && !bare) Knocks(m)
 		// Always at the same place in the layout, so that full screen and the small window keep the player.
 		Stage(m, r, members, full, bare, if (full || bare) Modifier.weight(1f) else Modifier) { full = !full }
 		if (!full && !bare) {
@@ -220,6 +234,65 @@ private fun InRoom(m: AppModel, r: RoomState, members: List<Member>) {
 		}
 	}
 	big?.let { id -> if (!bare) BigPicture(m, id, members, { wide = it }) { big = null } } }
+}
+
+/** The owner keeps the room, everyone else puts it on their own list. */
+@Composable
+private fun SaveButton(m: AppModel, r: RoomState, members: List<Member>) {
+	val saved by m.client.saved.collectAsStateWithLifecycle()
+	val owner = members.find { it.cid == m.client.cid }?.role == 4
+	if (owner == r.permanent) return
+	GlyphButton(Glyph.Save, if (saved) "Remove from saved rooms" else "Save this room", on = saved) {
+		m.run {
+			if (saved) m.api.unsaveRoom(r.id) else m.api.saveRoom(r.id)
+			if (!owner) m.client.saved.value = !saved
+			m.say(if (saved) "Removed from your list." else "Saved. You find it on the home page, only you can see it there.")
+		}
+	}
+}
+
+/** People in front of a private room. */
+@Composable
+private fun Knocks(m: AppModel) {
+	val door by m.client.door.collectAsStateWithLifecycle()
+	if (!m.client.can("kick")) return
+	door?.waiting?.forEach { k ->
+		key(k.uid) {
+			Row(
+				Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+				Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
+			) {
+				Column(Modifier.weight(1f)) {
+					Text("${k.name} wants to come in", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+					Dim(if (k.account) "Has an account" else "Guest, anyone can pick this name")
+				}
+				fun answer(ok: Boolean) = m.client.send("letIn") { put("uid", k.uid); put("ok", ok) }
+				TextButton({ answer(false) }) { Text("No") }
+				Button({ answer(true) }) { Text("Let in") }
+			}
+		}
+	}
+}
+
+@Composable
+private fun AllowedPeople(m: AppModel) {
+	val door by m.client.door.collectAsStateWithLifecycle()
+	val d = door ?: return
+	Heading("Allowed to come in")
+	if (d.allowed.isEmpty()) Dim("Nobody yet. Press the link button at the top to invite one person.")
+	d.allowed.forEach { p ->
+		key(p.uid) {
+			Row(verticalAlignment = Alignment.CenterVertically) {
+				Text(p.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+				var sure by remember { mutableStateOf(false) }
+				TextButton({ if (sure) m.client.send("forget") { put("uid", p.uid) }; sure = !sure }) { Text(if (sure) "Really remove?" else "Remove") }
+			}
+		}
+	}
+	if (d.invites > 0) Row(verticalAlignment = Alignment.CenterVertically) {
+		Text(if (d.invites == 1) "1 unused invite" else "${d.invites} unused invites", Modifier.weight(1f))
+		TextButton({ m.client.send("cancelInvites") }) { Text("Cancel all") }
+	}
 }
 
 // ---- player ----
@@ -1093,7 +1166,8 @@ private fun Settings(m: AppModel, r: RoomState) {
 			Choice(r.mode, MODES, may) { set { put("mode", it) } }
 		}
 		Toggle("Skip sponsors in YouTube videos", r.autoSkip, may) { set { put("autoSkip", it) } }
-		Toggle("Show on the home page", r.visibility == "public", may) { set { put("visibility", if (it) "public" else "unlisted") } }
+		WhoCanJoin(r.visibility, may) { set { put("visibility", it) } }
+		if (r.visibility == "private" && client.can("kick")) AllowedPeople(m)
 		if (may) {
 			var pw by remember { mutableStateOf("") }
 			Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

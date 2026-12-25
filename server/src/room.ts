@@ -22,12 +22,21 @@ export interface Saved {
 	current: QueueItem | null;
 	play: Playback;
 	queue: QueueItem[];
+	/** Who may enter while the room is private: names by identity. */
+	allowed?: Record<string, string>;
+	/** Unused invites. Only hashes, so that nobody who reads the database can use them. */
+	invites?: { hash: string; until: number }[];
 }
 
 const MODES: QueueMode[] = ["queue", "vote", "loop", "repeat"];
+export const VISIBILITIES: Visibility[] = ["public", "unlisted", "private"];
 /** Players learn about new parts some seconds late, so rooms stay this far behind a running conversion. */
 const BEHIND = 15;
 const COUNTDOWN = 3000;
+const INVITE_MS = 7 * 86_400_000;
+const MAX_INVITES = 50;
+const MAX_ALLOWED = 500;
+const sha = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
 const newId = () => crypto.randomBytes(6).toString("base64url");
 
 export function blankRoom(id: string, owner: string, title: string, visibility: Visibility, permanent: boolean): Saved {
@@ -66,7 +75,7 @@ export class Room {
 	}
 
 	state(): RoomState {
-		const { pass, roles, owner, ...rest } = this.s;
+		const { pass, roles, owner, allowed, invites, ...rest } = this.s;
 		return { ...rest, locked: pass !== null, skipVotes: [...this.skipVotes], skipNeeded: this.majority(), ready: this.ready };
 	}
 
@@ -77,6 +86,53 @@ export class Room {
 
 	can(role: Role, action: Action): boolean {
 		return role >= this.s.perms[action];
+	}
+
+	// ---- private rooms ----
+
+	admits(uid: string): boolean {
+		const s = this.s;
+		return s.visibility !== "private" || uid === s.owner || (s.roles[uid] ?? 0) >= 2 || Object.hasOwn(s.allowed ?? {}, uid);
+	}
+	allow(uid: string, name: string): void {
+		if (uid === this.s.owner) return;
+		const list = this.s.allowed ?? {};
+		if (!Object.hasOwn(list, uid) && Object.keys(list).length >= MAX_ALLOWED)
+			throw new HttpError(400, "The list of allowed people is full. Remove somebody first.");
+		this.s.allowed = { ...list, [uid]: name };
+		this.changed();
+	}
+	/** Takes away the permission to enter, and a role with it, because roles open the door too. */
+	disallow(uid: string): void {
+		const { [uid]: _, ...rest } = this.s.allowed ?? {};
+		this.s.allowed = rest;
+		delete this.s.roles[uid];
+		this.changed();
+	}
+	private freshInvites() {
+		return (this.s.invites ?? []).filter(i => i.until > Date.now());
+	}
+	get openInvites(): number {
+		return this.freshInvites().length;
+	}
+	newInvite(): string {
+		const code = crypto.randomBytes(16).toString("base64url");
+		this.s.invites = [...this.freshInvites().slice(1 - MAX_INVITES), { hash: sha(code), until: Date.now() + INVITE_MS }];
+		this.changed();
+		return code;
+	}
+	/** An invite lets one person in. After that it is worthless, also when it was passed on. */
+	useInvite(code: string, uid: string, name: string): boolean {
+		const hash = sha(code);
+		const fresh = this.freshInvites();
+		if (!fresh.some(i => i.hash === hash)) return false;
+		this.allow(uid, name);
+		this.s.invites = fresh.filter(i => i.hash !== hash);
+		return true;
+	}
+	cancelInvites(): void {
+		this.s.invites = [];
+		this.changed();
 	}
 
 	private majority(): number {
@@ -291,7 +347,7 @@ export class Room {
 			if (!title) throw new HttpError(400, "The room needs a name.");
 			s.title = title;
 		}
-		if (patch.visibility === "public" || patch.visibility === "unlisted") s.visibility = patch.visibility;
+		if (patch.visibility && VISIBILITIES.includes(patch.visibility)) s.visibility = patch.visibility;
 		if (patch.mode && MODES.includes(patch.mode)) s.mode = patch.mode;
 		if (typeof patch.autoSkip === "boolean") s.autoSkip = patch.autoSkip;
 		for (const [k, v] of Object.entries(patch.perms ?? {})) {

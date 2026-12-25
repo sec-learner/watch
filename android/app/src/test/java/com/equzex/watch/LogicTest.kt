@@ -11,6 +11,7 @@ import com.equzex.watch.net.ChatLine
 import com.equzex.watch.net.ServerInfo
 import com.equzex.watch.net.clock
 import com.equzex.watch.net.newer
+import com.equzex.watch.net.inviteCode
 import com.equzex.watch.net.roomCode
 import com.equzex.watch.play.Sync
 import com.equzex.watch.play.soundNames
@@ -58,6 +59,9 @@ class LogicTest {
 		assertEquals("friday-movies", roomCode("https://watch.equzex.in/r/Friday-Movies?x=1"))
 		assertEquals("abc123", roomCode(" ABC123 "))
 		assertNull(roomCode("hello there"))
+		assertEquals("fam-1", roomCode("https://watch.equzex.in/r/fam-1#i=Ab_9-x"))
+		assertEquals("Ab_9-x", inviteCode("Come: https://watch.equzex.in/r/fam-1#i=Ab_9-x"))
+		assertNull(inviteCode("https://watch.equzex.in/r/fam-1"))
 		assertEquals("1:02:03", clock(3723.0))
 	}
 

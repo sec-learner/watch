@@ -120,7 +120,18 @@ data class RoomSummary(
 	val users: Int,
 	val playing: String? = null,
 	val thumb: String? = null,
+	val private: Boolean = false,
 )
+
+/** Who waits in front of a private room, and who may enter. Only sent to people who may let others in. */
+@Serializable
+data class Door(val waiting: List<Knock> = emptyList(), val allowed: List<Allowed> = emptyList(), val invites: Int = 0)
+
+@Serializable
+data class Knock(val uid: String, val name: String, val account: Boolean = false)
+
+@Serializable
+data class Allowed(val uid: String, val name: String)
 
 @Serializable
 data class Upload(val id: String, val name: String, val size: Long, val url: String, val created: Double, val expires: Double? = null, val thumb: String? = null)
@@ -154,6 +165,9 @@ fun clock(seconds: Double): String {
 	val (h, m, s) = Triple(t / 3600, t / 60 % 60, t % 60)
 	return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
+
+/** The code of an invite link. It lets one person into a private room. */
+fun inviteCode(text: String): String? = Regex("/r/[\\w-]+#i=([\\w-]+)").find(text)?.groupValues?.get(1)
 
 /** Accepts a full room link or just its code. Returns null when it is neither. */
 fun roomCode(text: String): String? {

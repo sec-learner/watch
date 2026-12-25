@@ -113,6 +113,9 @@ class Api(private val prefs: SharedPreferences) {
 	suspend fun info(): ServerInfo = call("GET", "/api/info")
 	suspend fun rooms(): List<RoomSummary> = call("GET", "/api/rooms")
 	suspend fun myRooms(): List<RoomSummary> = call("GET", "/api/rooms/mine")
+	suspend fun savedRooms(): List<RoomSummary> = call("GET", "/api/rooms/saved")
+	suspend fun saveRoom(id: String): JsonObject = call("PUT", "/api/rooms/$id/saved", obj {})
+	suspend fun unsaveRoom(id: String): JsonObject = call("DELETE", "/api/rooms/$id/saved")
 	suspend fun createRoom(f: JsonObjectBuilder.() -> Unit): String =
 		call<JsonObject>("POST", "/api/rooms", obj(f))["id"]!!.jsonPrimitive.content
 	suspend fun deleteRoom(id: String): JsonObject = call("DELETE", "/api/rooms/$id")
