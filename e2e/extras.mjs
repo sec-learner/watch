@@ -173,6 +173,22 @@ try {
 	await b.waitForSelector(".person >> text=Asha Devi");
 	console.log("ok  - queue menu, description, DJ mode, skip choices, new name");
 
+	// ---- own reactions ----
+	await a.click('[aria-label="Choose your emoji"]');
+	await a.click('[aria-label="Remove 😢"]');
+	await a.click('[aria-label="Pick 🍿"]');
+	await a.fill('[aria-label="Another emoji"]', "x🦄");
+	await a.click(".picker >> text=Add");
+	await shot(a, "x-emoji");
+	await a.click(".picker >> text=Done");
+	assert.equal(await a.locator('.under [aria-label="React 😢"]').count(), 0);
+	await a.click('[aria-label="React 🦄"]');
+	await b.waitForSelector("text=🦄");
+	assert.equal(await b.locator('[aria-label="React 🦄"]').count(), 0, "the choice is only for one person");
+	await a.reload();
+	await a.waitForSelector('[aria-label="React 🍿"]');
+	console.log("ok  - everyone picks their own emoji");
+
 	// ---- what a guest made goes into the account ----
 	const id = a.url();
 	await a.goto(`${base}/account`);

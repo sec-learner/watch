@@ -1,4 +1,5 @@
-import { type Signal, signal } from "@preact/signals";
+import { computed, type Signal, signal } from "@preact/signals";
+import { emojiIn, REACTIONS } from "../../shared/protocol.ts";
 
 /** Choices of one person, kept in this browser. */
 function kept<T extends string | number | boolean>(key: string, first: T): Signal<T> {
@@ -19,6 +20,12 @@ export const soundVolume = kept<number>("soundVolume", 0.5);
 export const boost = kept<number>("boost", 1);
 export const theater = kept<boolean>("theater", false);
 export const captions = kept<boolean>("captions", false);
+/** The emoji next to the video, one after another. Empty means the usual ones. */
+export const reactions = kept<string>("reactions", "");
+export const myReactions = computed(() => {
+	const own = emojiIn(reactions.value);
+	return own.length ? own : REACTIONS;
+});
 
 export const ACCENTS = { violet: "", blue: "#2f74e6", green: "#12875a", orange: "#c9540f", pink: "#cf3580", red: "#d43a48" } as const;
 export const accent = kept<string>("accent", "violet");

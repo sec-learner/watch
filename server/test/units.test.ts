@@ -260,3 +260,11 @@ test("times in links and .ass subtitles are read", () => {
 	toVtt(`[Script Info]\n[Events]\nFormat: Start, End, Text\nDialogue: 0:00:01.00,0:00:02.00,${"{".repeat(900_000)}`);
 	assert.ok(Date.now() - began < 1500);
 });
+
+test("reactions are one emoji each", async () => {
+	const { EMOJI, REACTIONS, emojiIn, isEmoji } = await import("../../shared/protocol.ts");
+	for (const e of [...EMOJI, ...REACTIONS, "👍🏽", "👨‍👩‍👧", "🇮🇳", "🏴󠁧󠁢󠁥󠁮󠁧󠁿", "1️⃣"]) assert.ok(isEmoji(e), e);
+	for (const e of ["", "a", "1", "😂😂", "😂 hi", "<b>", undefined, 5, {}, "❤️" + "‍❤️".repeat(40)]) assert.ok(!isEmoji(e), String(e));
+	assert.deepEqual(emojiIn("a❤️ 👍🏽1👨‍👩‍👧🇮🇳 ❤️"), ["❤️", "👍🏽", "👨‍👩‍👧", "🇮🇳"]);
+	assert.equal(emojiIn(EMOJI.join("")).length, 8);
+});

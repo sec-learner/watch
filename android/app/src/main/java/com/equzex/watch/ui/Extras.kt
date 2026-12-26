@@ -31,6 +31,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import com.equzex.watch.net.emojiIn
+import com.equzex.watch.net.MAX_REACTIONS
+import com.equzex.watch.net.EMOJI
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -166,4 +171,43 @@ fun MySettings(m: AppModel) = Column(verticalArrangement = Arrangement.spacedBy(
 	}
 	Dim("For films with quiet sound. Works for uploads and streams, not for YouTube or Vimeo.")
 	Toggle("YouTube captions, when the video has them", my.captions) { my.captions = it }
+}
+
+/** Everyone picks their own reactions. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+fun EmojiPicker(m: AppModel, close: () -> Unit) {
+	val mine = m.my.reactions
+	var typed by remember { mutableStateOf("") }
+	fun toggle(e: String) {
+		if (e !in mine) {
+			if (mine.size < MAX_REACTIONS) m.my.reactions = mine + e
+		} else if (mine.size > 1) m.my.reactions = mine - e
+	}
+	@Composable
+	fun Cell(e: String, label: String, on: Boolean) = Box(
+		Modifier.size(42.dp).clip(CircleShape).background(if (on) MaterialTheme.colorScheme.primary.copy(alpha = .45f) else Color.Transparent)
+			.clickable { toggle(e) }.semantics { contentDescription = label; selected = on },
+		Alignment.Center,
+	) { Text(e, fontSize = 22.sp) }
+	androidx.compose.material3.AlertDialog(
+		close, { TextButton(close) { Text("Done") } },
+		dismissButton = { TextButton({ m.my.reactions = emptyList() }) { Text("Back to the usual ones") } },
+		title = { Text("Your emoji") },
+		text = {
+			Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) {
+				Dim("Up to $MAX_REACTIONS. Tap one to take it away. Only you see this choice, everyone sees what you send.")
+				androidx.compose.foundation.layout.FlowRow { mine.forEach { Cell(it, "Remove $it", false) } }
+				Row(verticalAlignment = Alignment.CenterVertically) {
+					val found = emojiIn(typed) - mine.toSet()
+					androidx.compose.material3.OutlinedTextField(typed, { typed = it.take(100) }, Modifier.weight(1f), placeholder = { Text("Or type another emoji") }, singleLine = true)
+					TextButton({
+						m.my.reactions = (mine + found).take(MAX_REACTIONS)
+						typed = ""
+					}, enabled = found.isNotEmpty() && mine.size < MAX_REACTIONS) { Text("Add") }
+				}
+				androidx.compose.foundation.layout.FlowRow { EMOJI.forEach { Cell(it, "Pick $it", it in mine) } }
+			}
+		},
+	)
 }

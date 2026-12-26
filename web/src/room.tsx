@@ -2,7 +2,7 @@ import { signal, useSignal, useSignalEffect } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
 	type Action, type ChatLine, type Media, type QueueItem, type QueueMode, type Role, type SettingsPatch, type SkipKind,
-	DEFAULT_SKIP, positionAt, REACTIONS, ROLE_NAMES,
+	DEFAULT_SKIP, positionAt, ROLE_NAMES,
 } from "../../shared/protocol.ts";
 import { api, info, me } from "./api.ts";
 import { CallBar, CallTiles, filling, MiniTiles } from "./callview.tsx";
@@ -11,6 +11,7 @@ import { createPlayer, type Player } from "./players.ts";
 import { boost, captions, chatOver, theater } from "./prefs.ts";
 import { MySettings } from "./prefs-panel.tsx";
 import * as st from "./store.ts";
+import { Reactions } from "./reactions.tsx";
 import { copy, job, pickFile, pickUpload, running } from "./uploads.tsx";
 import { clock, Field, Form, go, Icon, IconButton, oops, toast, WhoCanJoin } from "./ui.tsx";
 
@@ -115,11 +116,7 @@ export function RoomPage(p: { id: string }) {
 				<Stage />
 				<div class="row wrap under">
 					<div class="row">
-						{REACTIONS.map(e => (
-							<button key={e} class="emoji" aria-label={`React ${e}`} disabled={!can("chat")} onClick={() => send({ t: "react", emoji: e })}>
-								{e}
-							</button>
-						))}
+						<Reactions />
 					</div>
 					{can("playback") && (
 						<button disabled={!r.current || !!r.ready} onClick={() => send({ t: "ready", act: "ask" })}>

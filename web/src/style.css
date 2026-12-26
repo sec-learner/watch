@@ -144,6 +144,11 @@ details[open] summary { margin-bottom: 1rem; }
 .floats small { display: block; font-size: .72rem; color: #fff; text-shadow: 0 1px 3px #000; }
 @keyframes rise { from { transform: translateY(20px); opacity: 0; } 12% { opacity: 1; } to { transform: translateY(-260px); opacity: 0; } }
 .emoji { background: none; border: 0; padding: 0 .3rem; font-size: 1.3rem; }
+.emoji.on { background: var(--violet); }
+.picker { margin: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 1rem; width: min(26rem, calc(100vw - 2rem)); color: var(--text); }
+.picker:not([open]) { display: none; }
+.picker::backdrop { background: rgb(0 0 0 / .6); }
+.emojis { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; }
 
 .side { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; height: calc(100dvh - 74px); position: sticky; top: .5rem; display: flex; flex-direction: column; overflow: hidden; }
 .tabs { display: flex; border-bottom: 1px solid var(--line); }

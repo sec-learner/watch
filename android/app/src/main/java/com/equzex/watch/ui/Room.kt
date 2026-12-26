@@ -111,7 +111,6 @@ import com.equzex.watch.net.Floating
 import com.equzex.watch.net.Media
 import com.equzex.watch.net.Member
 import com.equzex.watch.net.QueueItem
-import com.equzex.watch.net.REACTIONS
 import com.equzex.watch.net.ROLE_NAMES
 import com.equzex.watch.net.ReadyCheck
 import com.equzex.watch.net.RoomState
@@ -668,11 +667,14 @@ private fun CallBar(m: AppModel, r: RoomState, members: List<Member>) {
 			TextButton({ call.hangUp() }) { Text("Leave call", color = MaterialTheme.colorScheme.error) }
 		}
 		if (m.client.can("playback")) TextButton({ m.client.send("ready") { put("act", "ask") } }, enabled = r.current != null && r.ready == null) { Text("Ready check") }
-		REACTIONS.forEach { e ->
+		m.my.reactions.forEach { e ->
 			TextButton({ m.client.send("react") { put("emoji", e) } }, Modifier.size(44.dp), m.client.can("chat"), contentPadding = PaddingValues(0.dp)) {
 				Text(e, fontSize = 20.sp)
 			}
 		}
+		var picking by remember { mutableStateOf(false) }
+		GlyphButton(Glyph.Tune, "Choose your emoji") { picking = true }
+		if (picking) EmojiPicker(m) { picking = false }
 	}
 }
 

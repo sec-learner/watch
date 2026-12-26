@@ -13,6 +13,37 @@ val AppJson = Json {
 
 val ROLE_NAMES = listOf("Guest", "Member", "Trusted", "Moderator", "Owner")
 val REACTIONS = listOf("😂", "❤️", "😮", "😢", "🔥", "👏")
+const val MAX_REACTIONS = 8
+/** What the picker offers. Any other emoji can be typed. */
+val EMOJI = "😂 ❤️ 😮 😢 🔥 👏 😍 🥰 😘 😊 😎 🤣 😭 😡 😱 🤯 🥳 🤩 😴 🙄 🤔 🤗 🤭 😏 😈 💀 👻 🤡 👍 👎 🙏 👌 💪 🙌 👀 💯 🎉 ✨ 💔 💕 💖 🌹 🍿 🎬 🎵 ⚡ 😋 🤮".split(" ")
+
+/** The different emoji in a text. By hand, because the regular expressions of older phones do not know emoji. */
+fun emojiIn(text: String): List<String> {
+	val cps = text.codePoints().toArray()
+	val found = LinkedHashSet<String>()
+	var i = 0
+	fun at(n: Int) = cps.getOrElse(n) { 0 }
+	fun picture(c: Int) = c in 0x1F000..0x1FAFF && c !in 0x1F1E6..0x1F1FF && c !in 0x1F3FB..0x1F3FF || c in 0x2600..0x27BF || c in 0x2B05..0x2B55 || c in 0x231A..0x23FA
+	while (i < cps.size) {
+		val from = i
+		if (at(i) in 0x1F1E6..0x1F1FF && at(i + 1) in 0x1F1E6..0x1F1FF) i += 2
+		else if (picture(at(i))) {
+			while (true) {
+				i++
+				if (at(i) == 0xFE0F || at(i) in 0x1F3FB..0x1F3FF) i++
+				if (at(i) != 0x200D || !picture(at(i + 1))) break
+				i++
+			}
+			// The flags of England, Scotland and Wales.
+			while (at(i) in 0xE0020..0xE007F) i++
+		} else {
+			i++
+			continue
+		}
+		found += String(cps, from, i - from)
+	}
+	return found.take(MAX_REACTIONS)
+}
 val FATAL_ERRORS = setOf("auth", "no_room", "password", "kicked", "full")
 
 interface MediaLike {

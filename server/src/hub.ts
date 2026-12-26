@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import type { WebSocket } from "ws";
 import {
 	type Action, type CallState, type ChatLine, type ClientMsg, type ErrorCode, type Member, type MemberStatus,
-	type Role, type RoomSummary, type ServerMsg, FATAL_ERRORS, MAX_CALL, REACTIONS,
+	type Role, type RoomSummary, type ServerMsg, FATAL_ERRORS, MAX_CALL, isEmoji,
 } from "../../shared/protocol.ts";
 import { checkRoomPassword, cleanText, findSession, hashRoomPassword, type Session } from "./auth.ts";
 import { db } from "./db.ts";
@@ -579,7 +579,7 @@ async function handle(c: Conn, m: ClientMsg): Promise<void> {
 			break;
 		case "react":
 			need("chat");
-			if (REACTIONS.includes(m.emoji) && allow(`react:${uid}`, 10, 120))
+			if (isEmoji(m.emoji) && allow(`react:${uid}`, 10, 120))
 				broadcast(l, { t: "react", emoji: m.emoji, name });
 			break;
 		case "status":

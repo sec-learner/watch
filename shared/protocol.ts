@@ -226,6 +226,19 @@ export type ErrorCode =
 export const FATAL_ERRORS: ErrorCode[] = ["auth", "no_room", "password", "kicked", "full"];
 
 export const REACTIONS = ["😂", "❤️", "😮", "😢", "🔥", "👏"];
+/** How many of them one person can have. */
+export const MAX_REACTIONS = 8;
+/** What the picker offers. Any other emoji can be typed. */
+export const EMOJI = "😂 ❤️ 😮 😢 🔥 👏 😍 🥰 😘 😊 😎 🤣 😭 😡 😱 🤯 🥳 🤩 😴 🙄 🤔 🤗 🤭 😏 😈 💀 👻 🤡 👍 👎 🙏 👌 💪 🙌 👀 💯 🎉 ✨ 💔 💕 💖 🌹 🍿 🎬 🎵 ⚡ 😋 🤮".split(" ");
+
+const ONE = String.raw`\p{Extended_Pictographic}(?:\p{Emoji_Modifier}|\uFE0F)?`;
+const EMOJI_RULE = String.raw`(?:\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3|${ONE}(?:\u200D${ONE}){0,5}(?:[\u{E0020}-\u{E007E}]{1,8}\u{E007F})?)`;
+const EMOJI_ALL = new RegExp(EMOJI_RULE, "gu");
+const EMOJI_ONE = new RegExp(`^${EMOJI_RULE}$`, "u");
+
+/** The different emoji in a text. */
+export const emojiIn = (text: string): string[] => [...new Set(text.match(EMOJI_ALL))].slice(0, MAX_REACTIONS);
+export const isEmoji = (s: unknown): s is string => typeof s === "string" && s.length <= 40 && EMOJI_ONE.test(s);
 export const MAX_QUEUE = 200;
 export const MAX_CALL = 6;
 

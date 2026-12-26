@@ -10,6 +10,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
+import com.equzex.watch.net.REACTIONS
+import com.equzex.watch.net.emojiIn
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.min
@@ -34,6 +36,11 @@ class Choices(private val prefs: SharedPreferences) {
 	/** 1 is the sound as it is, 3 is three times as loud. */
 	var boost by number("boost", 1f)
 	var captions by flag("captions", false)
+	/** The emoji under the video, one after another. Empty means the usual ones. */
+	private var ownReactions by Kept("reactions", prefs.getString("reactions", "")!!) { k, v -> putString(k, v) }
+	var reactions: List<String>
+		get() = emojiIn(ownReactions).ifEmpty { REACTIONS }
+		set(v) { ownReactions = v.joinToString(" ") }
 	var accent by Kept("accent", prefs.getString("accent", "violet")!!) { k, v -> putString(k, v) }
 
 	/** Two short notes: rising for a message, falling when somebody wants to come in. Silent when the phone is. */

@@ -9,7 +9,9 @@ import com.equzex.watch.net.Playback
 import com.equzex.watch.net.RoomState
 import com.equzex.watch.net.ChatLine
 import com.equzex.watch.net.ServerInfo
+import com.equzex.watch.net.EMOJI
 import com.equzex.watch.net.clock
+import com.equzex.watch.net.emojiIn
 import com.equzex.watch.net.newer
 import com.equzex.watch.net.inviteCode
 import com.equzex.watch.net.linkIn
@@ -124,5 +126,12 @@ class LogicTest {
 		val n = notes(listOf(660.0, 880.0), 1f)
 		assert(n.max() in 10_000..32_767)
 		assert(n.takeLast(200).all { it in -1500..1500 })
+	}
+
+	@Test fun findsEmoji() {
+		assertEquals(listOf("❤️", "👍🏽", "👨‍👩‍👧", "🇮🇳", "🏴󠁧󠁢󠁥󠁮󠁧󠁿"), emojiIn("a❤️ 👍🏽1👨‍👩‍👧🇮🇳,🏴󠁧󠁢󠁥󠁮󠁧󠁿 ❤️"))
+		assertEquals(EMOJI.take(8), emojiIn(EMOJI.joinToString("")))
+		EMOJI.forEach { assertEquals(listOf(it), emojiIn(it)) }
+		assertEquals(emptyList<String>(), emojiIn("hello 123 ‍️"))
 	}
 }
