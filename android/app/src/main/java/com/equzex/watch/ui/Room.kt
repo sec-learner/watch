@@ -351,7 +351,7 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 					if (!chatting) FreshChat(m, Modifier.align(Alignment.BottomStart).fillMaxWidth(if (full) .45f else .75f))
 					if (full) MiniTiles(m, members, Modifier.align(Alignment.BottomEnd))
 				}
-				if (chatting) OverChat(m, Modifier.fillMaxWidth(if (full) .4f else .7f).padding(start = 8.dp))
+				if (chatting) OverChat(m, Modifier.fillMaxWidth(if (!full) .7f else if (WindowInsets.isImeVisible) 1f else .4f).padding(start = 8.dp))
 			}
 			val floats by client.floats.collectAsStateWithLifecycle()
 			if (!bare) BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -385,6 +385,15 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 				enabled = may && !live && dur > 0,
 				modifier = Modifier.padding(horizontal = 14.dp).size(width = androidx.compose.ui.unit.Dp.Unspecified, height = 28.dp).fillMaxWidth(),
 			)
+			val waiting = members.any { it.status == "buffering" && it.cid != client.cid }
+			val time = @Composable { m: Modifier ->
+				Text(
+					if (live) "Live" else "${clock(drag?.let { it * dur } ?: pos)} / ${clock(dur)}" + if (waiting) " · waiting" else "",
+					m, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+				)
+			}
+			// On an upright phone the buttons leave no room for the time of a long film.
+			if (!full) time(Modifier.padding(horizontal = 16.dp))
 			Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
 				val jump = { by: Int -> client.send("seek") { put("pos", r.play.positionAt(client.serverNow()) + by) } }
 				GlyphButton(if (on) Glyph.Pause else Glyph.Play, if (on) "Pause" else "Play", may) {
@@ -394,11 +403,7 @@ private fun Stage(m: AppModel, r: RoomState, members: List<Member>, full: Boolea
 				GlyphButton(Glyph.Forward, "Forward 10 seconds", may && !live) { jump(10) }
 				if (client.can("skip")) GlyphButton(Glyph.Next, "Next video", cur != null) { client.send("skip") }
 				else TextButton({ client.send("voteSkip") }, enabled = cur != null) { Text("Skip ${r.skipVotes.size}/${r.skipNeeded}") }
-				val waiting = members.any { it.status == "buffering" && it.cid != client.cid }
-				Text(
-					if (live) "Live" else "${clock(drag?.let { it * dur } ?: pos)} / ${clock(dur)}" + if (waiting) " · waiting" else "",
-					Modifier.weight(1f).padding(start = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
-				)
+				if (full) time(Modifier.weight(1f).padding(start = 4.dp)) else Box(Modifier.weight(1f))
 				sounds?.let { s ->
 					var open by remember { mutableStateOf(false) }
 					Box {
@@ -854,6 +859,7 @@ private fun OverChat(m: AppModel, modifier: Modifier) = androidx.compose.materia
 ) { ChatTab(m) }
 
 /** One person's camera or shared screen over the whole display. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BigPicture(m: AppModel, id: String, members: List<Member>, onWide: (Boolean) -> Unit, close: () -> Unit) {
 	val call = m.call
@@ -873,11 +879,13 @@ private fun BigPicture(m: AppModel, id: String, members: List<Member>, onWide: (
 	Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) { detectTapGestures { } }) {
 		key(track) { VideoView(call, track, own && c.cam, true, onWide) }
 		var chatting by remember { mutableStateOf(false) }
+		val keys = WindowInsets.isImeVisible
 		Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(8.dp)) {
-			if (chatting) OverChat(m, Modifier.align(Alignment.BottomEnd).fillMaxWidth(.4f).padding(top = 60.dp))
+			if (chatting) OverChat(m, Modifier.align(Alignment.BottomEnd).fillMaxWidth(if (keys) 1f else .4f).padding(top = if (keys) 0.dp else 60.dp))
 			else FreshChat(m, Modifier.align(Alignment.BottomStart).fillMaxWidth(.6f))
 		}
-		Row(Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp).background(Color(0xAA000000), RoundedCornerShape(22.dp)), verticalAlignment = Alignment.CenterVertically) {
+		// While typing the chat needs all the space above the keyboard.
+		if (!keys) Row(Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp).background(Color(0xAA000000), RoundedCornerShape(22.dp)), verticalAlignment = Alignment.CenterVertically) {
 			androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides Color.White) {
 				Text(if (own) "You" else p.name, Modifier.padding(start = 14.dp), color = Color.White, maxLines = 1)
 				GlyphButton(Glyph.Chat, "Chat", on = chatting) { chatting = !chatting }
@@ -888,31 +896,41 @@ private fun BigPicture(m: AppModel, id: String, members: List<Member>, onWide: (
 }
 
 @Composable
-private fun VideoView(call: CallEngine, track: VideoTrack, mirror: Boolean, fit: Boolean, onWide: (Boolean) -> Unit = {}) = AndroidView(
-	factory = { c ->
-		SurfaceViewRenderer(c).apply {
-			init(call.egl.eglBaseContext, object : RendererCommon.RendererEvents {
-				override fun onFirstFrameRendered() {}
-				override fun onFrameResolutionChanged(w: Int, h: Int, turn: Int) {
-					post { onWide(if (turn % 180 == 0) w > h else h > w) }
-				}
-			})
-			setEnableHardwareScaler(true)
-			setZOrderMediaOverlay(true)
-			track.addSink(this)
-		}
-	},
-	modifier = Modifier.fillMaxSize(),
-	update = {
-		it.setMirror(mirror)
-		it.setScalingType(if (fit) RendererCommon.ScalingType.SCALE_ASPECT_FIT else RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-	},
-	onRelease = {
-		// The track may already be gone when the other person left.
-		runCatching { track.removeSink(it) }
-		it.release()
-	},
-)
+private fun VideoView(call: CallEngine, track: VideoTrack, mirror: Boolean, fit: Boolean, onWide: (Boolean) -> Unit = {}) = Box(Modifier.fillMaxSize(), Alignment.Center) {
+	// The renderer fills whatever space it gets and cuts off the rest, so to show all of a picture the space needs its shape.
+	var shape by remember { mutableFloatStateOf(0f) }
+	AndroidView(
+		factory = { c ->
+			SurfaceViewRenderer(c).apply {
+				init(call.egl.eglBaseContext, object : RendererCommon.RendererEvents {
+					override fun onFirstFrameRendered() {}
+					override fun onFrameResolutionChanged(w: Int, h: Int, turn: Int) {
+						if (w <= 0 || h <= 0) return
+						val now = if (turn % 180 == 0) w.toFloat() / h else h.toFloat() / w
+						post {
+							shape = now
+							onWide(now > 1)
+						}
+					}
+				})
+				setEnableHardwareScaler(true)
+				setZOrderMediaOverlay(true)
+				// The sharing may have ended just now.
+				runCatching { track.addSink(this) }
+			}
+		},
+		modifier = if (fit && shape > 0) Modifier.aspectRatio(shape) else Modifier.fillMaxSize(),
+		update = {
+			it.setMirror(mirror)
+			it.setScalingType(if (fit) RendererCommon.ScalingType.SCALE_ASPECT_FIT else RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+		},
+		onRelease = {
+			// The track may already be gone when the other person left.
+			runCatching { track.removeSink(it) }
+			it.release()
+		},
+	)
+}
 
 // ---- tabs ----
 
@@ -1126,8 +1144,11 @@ private fun ChatTab(m: AppModel) {
 	val context = LocalContext.current
 	val time = remember { android.text.format.DateFormat.getTimeFormat(context) }
 	LaunchedEffect(lines.lastOrNull()?.id) { if (lines.isNotEmpty()) list.animateScrollToItem(lines.lastIndex) }
-	Column(Modifier.fillMaxSize().padding(12.dp), Arrangement.spacedBy(8.dp)) {
-		LazyColumn(Modifier.weight(1f), list, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+	// The newest message stays in sight when the keyboard takes space away.
+	val room by remember { androidx.compose.runtime.derivedStateOf { list.layoutInfo.viewportSize.height } }
+	LaunchedEffect(room) { if (lines.isNotEmpty()) list.scrollToItem(lines.lastIndex) }
+	ChatSpace {
+		LazyColumn(Modifier.fillMaxSize(), list, verticalArrangement = Arrangement.spacedBy(5.dp)) {
 			items(lines, { it.id }) { c ->
 				if (c.uid == null) Dim(c.text)
 				else Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1163,36 +1184,54 @@ private fun ChatTab(m: AppModel) {
 				}
 			}
 		}
-		if (typing.isNotEmpty()) Dim(
-			if (typing.size > 2) "Several people are typing…"
-			else typing.values.joinToString(" and ") + (if (typing.size > 1) " are" else " is") + " typing…",
-		)
-		if (!may) return@Column Dim("Chat is limited in this room.")
-		answer?.let { a ->
+		Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+			if (typing.isNotEmpty()) Dim(
+				if (typing.size > 2) "Several people are typing…"
+				else typing.values.joinToString(" and ") + (if (typing.size > 1) " are" else " is") + " typing…",
+			)
+			if (!may) return@Column Dim("Chat is limited in this room.")
+			answer?.let { a ->
+				Row(verticalAlignment = Alignment.CenterVertically) {
+					Box(Modifier.weight(1f)) { QuoteLine("Reply to ${a.name}", a.text) }
+					GlyphButton(Glyph.Close, "Cancel reply") { answer = null }
+				}
+			}
 			Row(verticalAlignment = Alignment.CenterVertically) {
-				Box(Modifier.weight(1f)) { QuoteLine("Reply to ${a.name}", a.text) }
-				GlyphButton(Glyph.Close, "Cancel reply") { answer = null }
+				OutlinedTextField(text, {
+					text = it.take(500)
+					val now = System.currentTimeMillis()
+					if (text.isNotEmpty() && now - told > 2500) {
+						told = now
+						m.client.send("typing")
+					}
+				}, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 3, shape = RoundedCornerShape(12.dp))
+				GlyphButton(Glyph.Send, "Send", text.isNotBlank()) {
+					m.client.send("chat") {
+						put("text", text)
+						answer?.let { put("reply", it.id) }
+					}
+					text = ""
+					answer = null
+					told = 0
+				}
 			}
 		}
-		Row(verticalAlignment = Alignment.CenterVertically) {
-			OutlinedTextField(text, {
-				text = it.take(500)
-				val now = System.currentTimeMillis()
-				if (text.isNotEmpty() && now - told > 2500) {
-					told = now
-					m.client.send("typing")
-				}
-			}, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 3, shape = RoundedCornerShape(12.dp))
-			GlyphButton(Glyph.Send, "Send", text.isNotBlank()) {
-				m.client.send("chat") {
-					put("text", text)
-					answer?.let { put("reply", it.id) }
-				}
-				text = ""
-				answer = null
-				told = 0
-			}
-		}
+	}
+}
+
+/** The messages above the text field, or next to it where the keyboard leaves only a low strip. Both stay the same views, so the keyboard stays open. */
+@Composable
+private fun ChatSpace(content: @Composable () -> Unit) = androidx.compose.ui.layout.Layout(content, Modifier.fillMaxSize().padding(12.dp)) { (list, field), c ->
+	val gap = 8.dp.roundToPx()
+	val w = c.maxWidth
+	val h = c.maxHeight
+	val side = w >= 480.dp.roundToPx() && h < 160.dp.roundToPx()
+	val wide = if (side) (w - gap) / 2 else w
+	val f = field.measure(androidx.compose.ui.unit.Constraints(minWidth = wide, maxWidth = wide, maxHeight = h))
+	val l = list.measure(androidx.compose.ui.unit.Constraints.fixed(wide, if (side) h else (h - f.height - gap).coerceAtLeast(0)))
+	layout(w, h) {
+		l.place(0, 0)
+		f.place(if (side) wide + gap else 0, h - f.height)
 	}
 }
 

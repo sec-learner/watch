@@ -8,7 +8,6 @@ import android.hardware.display.DisplayManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
-import android.media.projection.MediaProjection
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -57,7 +56,6 @@ import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
-import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
@@ -307,11 +305,7 @@ class CallEngine(private val app: Context, private val api: Api, private val cli
 			if (phase.value != Phase.Yes) return@update
 			try {
 				val (w, h) = display()
-				val cap = ScreenCapturerAndroid(consent, object : MediaProjection.Callback() {
-					override fun onStop() {
-						scope.launch { if (mine.value.screen) clearVideo() }
-					}
-				})
+				val cap = ScreenCapturer(consent) { if (mine.value.screen) clearVideo() }
 				startVideo(cap, screen = true, w, h, 30)
 				shared = w to h
 				displays.registerDisplayListener(turned, main)
